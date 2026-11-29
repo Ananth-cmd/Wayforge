@@ -58,7 +58,33 @@ const KIND_NAME: Record<Kind, string> = { toilet: 'Toilets', stairs: 'Stairs', l
 
 // storage (can throw in private mode)
 const pref = { get: (k: string) => { try { return localStorage.getItem(k) } catch { return null } }, set: (k: string, v: string) => { try { localStorage.setItem(k, v) } catch { /* ignore */ } } }
-const sound = (name: string) => { try { const a = new Audio(`${import.meta.env.BASE_URL}audio/${name}.wav`); a.volume = 0.5; void a.play().catch(() => {}) } catch { /* ignore */ } }
+// Sound, used sparingly (phone test: the clicks were too loud and too often): only for something done - a soft
+// sound on starting a route and a chime on arriving. No clicks on taps or buttons. Nothing else.
+// Web Audio instead of <audio>: iPhone Safari ignores <audio>.volume (so every click
+// played at full volume) and plays <audio> through the silent switch; Web Audio follows the switch, and the gain works.
+// 'ambient' (Safari 16.4+) also lets the user's own music keep playing under it.
+let actx: AudioContext | null = null
+const sfxBufs = new Map<string, Promise<AudioBuffer | null>>()
+const sound = (name: 'screen' | 'arrive', volume: number) => {
+  try {
+    const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!AC) return
+    if (!actx) {
+      try { (navigator as Navigator & { audioSession?: { type: string } }).audioSession!.type = 'ambient' } catch { /* not Safari */ }
+      actx = new AC()
+    }
+    const ctx = actx
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => {})
+    if (!sfxBufs.has(name)) sfxBufs.set(name, fetch(`${import.meta.env.BASE_URL}audio/${name}.wav`).then(r => r.arrayBuffer()).then(a => ctx.decodeAudioData(a)).catch(() => null))
+    void sfxBufs.get(name)!.then(buf => {
+      if (!buf) return
+      const src = ctx.createBufferSource(), gain = ctx.createGain()
+      src.buffer = buf; gain.gain.value = volume
+      src.connect(gain).connect(ctx.destination); src.start()
+    })
+  } catch { /* no sound is fine */ }
+}
+const SOFT = 0.12, ARRIVE = 0.25 // gain: about -18 and -12 dB under the files' own level
 const PAGE = 30
 type Detector = { detect: (v: HTMLVideoElement) => Promise<{ rawValue: string }[]> }
 const qrSupported = typeof window !== 'undefined' && 'BarcodeDetector' in window && !!navigator.mediaDevices?.getUserMedia
@@ -221,12 +247,9 @@ export default function App() {
     if (botRef.current) ro.observe(botRef.current)
     return () => ro.disconnect()
   })
-  const first = useRef(true)
+  // new screen or step: lists start at the top (no sound here any more: opening a picker or a level list was noise)
   useEffect(() => {
     document.querySelectorAll('.scroll').forEach(el => { el.scrollTop = 0 })
-    if (first.current) { first.current = false; return }
-    // sound only for a finished task (arriving), not for every screen or tap
-    if (screen === 'arrived') sound('arrive')
   }, [screen, legIdx])
   const backRef = useRef<() => void>(() => {})
   useEffect(() => {
@@ -264,7 +287,9 @@ export default function App() {
     const q = new URLSearchParams(window.location.search) // keeps ?b=<building> and anything else
     const set = (k: string, v: string | null) => (v ? q.set(k, v) : q.delete(k))
     set('to', dest ? placeKey(dest) : null)
-    set('from', start ? placeKey(start) : null)
+    // the start only goes in the address with a destination: a reopened tab with ?from= on its own looked like a QR
+    // checkpoint link, so the site opened with the last trip's location already set
+    set('from', start && dest ? placeKey(start) : null)
     q.delete('at')
     set('step', screen === 'guide' ? String(legIdx + 1) : null)
     set('sf', screen === 'guide' && choice === 'stepfree' ? '1' : null)
@@ -454,6 +479,11 @@ export default function App() {
     const m = Math.round(walkMetres(o.legs))
     return `${o.r.minutes} min · ${m} m · ${t ? (t.kind === 'lift' ? 'lift' : 'stairs') : sf ? 'step-free' : 'walk'}`
   }
+  // the route option buttons: the time on top, distance and stairs / lift under it, so two fit side by side on a phone
+  const optionBody = (o: typeof picked | undefined, sf: boolean) => {
+    const [t, ...rest] = optionLabel(o, sf).split(' · ')
+    return <>{t}{!!rest.length && <small>{rest.join(' · ')}</small>}</>
+  }
   // Handover 3: say out loud why the route goes up before it comes down, using the levels the route actually uses.
   // This is read off the legs, not written by hand, so it cannot drift from the route being drawn.
   const detourLine = (o: typeof picked): string | null => {
@@ -559,10 +589,10 @@ export default function App() {
     setStart(z); setDest(a); setLegIdx(0); setConfirmed(false); setAsking(false); setPreviewOpen(false); setFloor(z.level)
     setStack(st => [...st.filter(s => !['where', 'find', 'blocks', 'levels', 'qr', 'guide', 'arrived', 'nearby', 'nearroute'].includes(s)), 'routes'])
   }
-  const startGuide = () => { setLegIdx(0); setTurnsOpen(false); setTripOpen(false); go('guide') }
+  const startGuide = () => { setLegIdx(0); setTurnsOpen(false); setTripOpen(false); sound('screen', SOFT); go('guide') }
   const pauseTrip = () => { setTurnsOpen(false); setTripOpen(false); setStack(st => [...st.filter(s => s !== 'guide'), 'paused']) }
-  const resumeTrip = () => setStack(st => [...st.filter(s => s !== 'paused'), 'guide'])
-  const nextLeg = () => { setTurnsOpen(false); if (li + 1 >= legs.length) setStack(['explore', 'arrived']); else setLegIdx(li + 1) }
+  const resumeTrip = () => { setStack(st => [...st.filter(s => s !== 'paused'), 'guide']) }
+  const nextLeg = () => { setTurnsOpen(false); if (li + 1 >= legs.length) { sound('arrive', ARRIVE); setStack(['explore', 'arrived']) } else setLegIdx(li + 1) }
   const finish = () => { if (dest) { setStart(dest); setFloor(dest.level); setBlock(dest.block) } setDest(null); setConfirmed(false); setStack(['explore']) }
   const endRoute = () => { setAsking(false); setStack(st => st.filter(s => s !== 'guide' && s !== 'paused')) }
   const pickOption = (c: 'shortest' | 'stepfree') => { setChoice(c); pref.set('wayforge.stepFree', c === 'stepfree' ? '1' : '0') }
@@ -740,15 +770,18 @@ export default function App() {
         map = { building: b, floor: start!.level, lines: legs.filter(l => l.kind === 'walk' && l.level === start!.level).map(l => l.nodes), here: start!.node, focus: legs[0].nodes, pin: legs[0].kind === 'walk' ? { node: legs[0].nodes[legs[0].nodes.length - 1], label: legEnd(legs[0]) } : null, vertical: verticals() }
         threeD = view3d()
       } else if (start) map = { building: b, floor: start.level, here: start.node, focus: [start.node] }
-      sheet = <div className="sx-card">
-        <Head title={dest?.title ?? 'Route'} sub={start && dest ? `From ${start.title} · ${dest.level !== start.level ? 'to ' : ''}${L(dest.level)}` : undefined} onClose={home} closeLabel={'Close route'} />
-        {cut ? <p className="sx-red">This room isn't joined to {start!.title}'s part of the map yet. Try a different start.</p>
-          : !picked ? <p className="sx-red">No route found between these places.</p>
-          : <div className="sx-seg" role="group" aria-label="Route">
-            {routes?.same ? <button className="on" aria-pressed>{optionLabel(s, false)}</button>
-              : <><button className={choice === 'shortest' ? 'on' : ''} aria-pressed={choice === 'shortest'} disabled={!s} onClick={() => pickOption('shortest')}>{optionLabel(s, false)}</button>
-                <button className={choice === 'stepfree' ? 'on' : ''} aria-pressed={choice === 'stepfree'} disabled={!f} onClick={() => pickOption('stepfree')}>{optionLabel(f, true)}</button></>}
-          </div>}
+      // no title here: the trip card at the top already names both ends of the route
+      sheet = <section className="sx-card" aria-label={dest ? `Route to ${dest.title}` : 'Route'}>
+        <div className="sx-card-top">
+          {cut ? <p className="sx-red">This room isn't joined to {start!.title}'s part of the map yet. Try a different start.</p>
+            : !picked ? <p className="sx-red">No route found between these places.</p>
+            : <div className="sx-seg" role="group" aria-label="Route">
+              {routes?.same ? <button className="on" aria-pressed>{optionBody(s, false)}</button>
+                : <><button className={choice === 'shortest' ? 'on' : ''} aria-pressed={choice === 'shortest'} disabled={!s} onClick={() => pickOption('shortest')}>{optionBody(s, false)}</button>
+                  <button className={choice === 'stepfree' ? 'on' : ''} aria-pressed={choice === 'stepfree'} disabled={!f} onClick={() => pickOption('stepfree')}>{optionBody(f, true)}</button></>}
+            </div>}
+          <button className="sx-x" onClick={home} aria-label="Close route"><CloseIcon /></button>
+        </div>
         {/* a step-free route never quietly becomes a stairs route: if there is none, the app says so (handover 3) */}
         {picked && !routes?.same && !f && <p className="sx-note sx-inline">No step-free route is available between these two places. The route shown uses stairs.</p>}
         {picked && detourLine(picked) && <p className="sx-note sx-inline">{detourLine(picked)}</p>}
@@ -761,7 +794,7 @@ export default function App() {
           {!desktop && <button className="sx-btn plain" onClick={() => setPreviewOpen(o => !o)} aria-expanded={previewOpen} disabled={!picked || !legs.length}>{previewOpen ? 'Hide steps' : 'Preview route'}</button>}
           <button className="sx-btn red" onClick={startGuide} disabled={!picked || !legs.length}>Start navigation →</button>
         </div>
-      </div>
+      </section>
     } break
 
     case 'guide': {
@@ -772,7 +805,6 @@ export default function App() {
       }
       const t = instruction(li)
       const turns = leg.kind === 'walk' ? stepsOf(leg) : []
-      const final = leg.kind === 'walk' && (leg.final || li === legs.length - 1)
       map = legMap(li); threeD = view3d(li)
       top = <section className="sx-banner" aria-live="polite">
         <button className="sx-banner-main" onClick={() => turns.length > 1 && setTurnsOpen(o => !o)} aria-expanded={turns.length > 1 ? turnsOpen : undefined} disabled={turns.length <= 1}>
@@ -781,11 +813,14 @@ export default function App() {
         </button>
         {turnsOpen && <ul className="sx-turns">{turns.map((s, j) => <li key={j}>{stepIcon(s)}<span>{turnText(s)}</span></li>)}</ul>}
       </section>
-      sheet = <div className="sx-card">
-        <div className="sx-head"><div><h2>{final && legs.length > 1 ? 'Almost there' : dest.title}</h2><p>Step {li + 1} of {legs.length} · {!routes?.same && choice === 'stepfree' ? 'Step-free' : 'Shortest route'}</p></div><button className="sx-btn grey sm" onClick={pauseTrip}>Pause trip</button></div>
-        <button className="sx-btn red" onClick={nextLeg}>{confirmLabel(li)}</button>
-        <button className="sx-link" onClick={() => setAsking(true)}>End trip</button>
-      </div>
+      // just the two actions: the trip bar at the top already says where you're going and which step this is.
+      // End trip lives on the Paused card
+      sheet = <section className="sx-card sx-compact" aria-label={`Step ${li + 1} of ${legs.length}`}>
+        <div className="sx-row">
+          <button className="sx-btn grey" onClick={pauseTrip}>Pause</button>
+          <button className="sx-btn red" onClick={nextLeg}>{confirmLabel(li)}</button>
+        </div>
+      </section>
     } break
 
     case 'paused': {
@@ -793,7 +828,7 @@ export default function App() {
       // step; ending the trip asks first and then goes back to the preview, not to a blank map.
       map = legMap(li)
       sheet = <div className="sx-card">
-        <Head title={'Paused'} sub={dest ? `Step ${li + 1} of ${legs.length} · ${dest.title} · ${!routes?.same && choice === 'stepfree' ? 'Step-free' : 'Shortest route'}` : undefined} />
+        <Head title={'Paused'} sub={dest ? `Step ${li + 1} of ${legs.length} · ${!routes?.same && choice === 'stepfree' ? 'Step-free' : 'Shortest route'}` : undefined} />
         <p className="sx-note sx-inline">Your place in the route is kept. Resume picks up at the same step.</p>
         <div className="sx-row">
           <button className="sx-btn grey" onClick={() => setAsking(true)}>End trip</button>
@@ -882,7 +917,7 @@ export default function App() {
     : guiding
       ? <div className="sx-tripsum">
         <button className="sx-tripsum-main" onClick={() => setTripOpen(o => !o)} aria-expanded={tripOpen} aria-label="Your trip. Expand to change the start or destination">
-          <i className="sx-trip-dot" aria-hidden /><span className="sx-tripsum-txt"><b>{dest ? dest.title : 'Your trip'}</b><small>{start ? `From ${start.title} · step ${li + 1} of ${Math.max(1, legs.length)}` : `Step ${li + 1} of ${Math.max(1, legs.length)}`}</small></span>
+          <i className="sx-trip-dot" aria-hidden /><span className="sx-tripsum-txt"><b>{dest ? dest.title : 'Your trip'}</b><small>{[start ? `From ${start.title}` : '', `${start ? 'step' : 'Step'} ${li + 1} of ${Math.max(1, legs.length)}`, !routes?.same && choice === 'stepfree' ? 'step-free' : ''].filter(Boolean).join(' · ')}</small></span>
           <span className={`sx-tripsum-more${tripOpen ? ' open' : ''}`} aria-hidden><Caret /></span>
         </button>
         {tripOpen && tripCard}
@@ -915,7 +950,7 @@ export default function App() {
   </>
 
   return (
-    <div className={`sx ${desktop ? 'sx-desk' : 'sx-phone'}${spanned ? ' spanned' : ''}${show3d ? ' is-3d' : ''}`} style={{ '--col': `${colW}px`, '--sx-ctl': `${(desktop ? 16 : cover.t + 12) + 60 + (threeD && !no3d ? 44 : 0)}px`, '--sx-bot': `${desktop ? 16 : cover.b + 12}px`, '--sx-kb': `${desktop ? 0 : kb}px` } as React.CSSProperties}>
+    <div className={`sx ${desktop ? 'sx-desk' : 'sx-phone'}${spanned ? ' spanned' : ''}${show3d ? ' is-3d' : ''}`} style={{ '--col': `${colW}px`, '--sx-ctl': `${(desktop ? 16 : cover.t + 12) + 60 + (threeD && !no3d ? 44 : 0)}px`, '--sx-bot': `${desktop ? 16 : cover.b + 12}px`, '--sx-kb': `${desktop ? 0 : kb}px`, '--sx-cover-b': `${cover.b}px` } as React.CSSProperties}>
       <p className="sx-sr" role="status" aria-live="polite">{liveMsg}</p>
       <div className="sx-map">{mapLayer}</div>
       {!guiding && desktop && <div className="sx-brand" aria-hidden>
