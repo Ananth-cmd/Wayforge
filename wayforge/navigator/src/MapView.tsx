@@ -306,7 +306,10 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     return Number.isFinite(x0) ? { x0, x1, y0, y1 } : { x0: -1, x1: 1, y0: -1, y1: 1 }
   }, [lvl, site, building, massTop, topDown, centre, yaw]) // eslint-disable-line
   // the part of the map you can actually see: the panels cover the rest
-  const visW = Math.max(120, size.w - (pad?.l ?? 0)), visH = Math.max(120, size.h - (pad?.t ?? 0) - (pad?.b ?? 0))
+  // The borders use the full width: on the desktop the side panel floats over the map, so the map runs under it to the
+  // window's left edge instead of stopping at the panel and leaving a blank strip there. (The phone's panels are the top
+  // and bottom margins, which still count.) Framing a place still uses the panel margin, so it lands beside the panel.
+  const visW = Math.max(120, size.w), visH = Math.max(120, size.h - (pad?.t ?? 0) - (pad?.b ?? 0))
   const zoomFit = useMemo(() => {
     // the map still covers the view: zooming out stops when its borders reach the edges, so there is never a band of
     // empty background around it. The campus is far wider than it is deep, so at that point the far ends of it are
@@ -318,8 +321,8 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   // it is centred in it instead, so zooming right out never leaves the map off to one side.
   const clampView = (t: V3, z: number): V3 => {
     const vh = baseVh * z, vw = vh * aspect, kk = vh / size.h, sp = Math.sin(pitch)
-    const w = vw - (pad?.l ?? 0) * kk, h = vh - ((pad?.t ?? 0) + (pad?.b ?? 0)) * kk
-    const ox = ((pad?.l ?? 0) * kk) / 2, oy = (((pad?.t ?? 0) - (pad?.b ?? 0)) * kk) / 2
+    const w = vw, h = vh - ((pad?.t ?? 0) + (pad?.b ?? 0)) * kk // full width (see visW above)
+    const ox = 0, oy = (((pad?.t ?? 0) - (pad?.b ?? 0)) * kk) / 2
     const rt: V3 = [t[0] - centre[0], 0, t[2] - centre[2]]
     let vx = dot(rt, right) + ox, vy = -dot(rt, up) + oy
     vx = w >= contentBox.x1 - contentBox.x0 ? (contentBox.x0 + contentBox.x1) / 2 : Math.min(contentBox.x1 - w / 2, Math.max(contentBox.x0 + w / 2, vx))
