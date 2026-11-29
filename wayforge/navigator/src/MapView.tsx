@@ -65,6 +65,7 @@ const SLAB_T = 0.45
 const ROOM_LABELS_FROM = 4.5 // px per metre at which room names start to show
 const MASS_ZOOM = 0.5 // zoomed out at least this far (1 = whole floor): the campus shows as 3D buildings
 const FURN_FROM = 8 // px per metre at which furniture shows
+const C3D_PAD = 120 // px the rendered campus reaches past each edge of the map, at the map's scale (index.css .campus3d)
 const TWIST_START = 0.2 // radians (~11°) two fingers must turn before a pinch also rotates the map
 const ICONS_FROM = 4.2 // px per metre at which toilet / lift / stairs / food icons show
 // Empty defaults for the optional route props, shared between renders so the route and wall memos keep the same
@@ -307,11 +308,10 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     }
     return Number.isFinite(x0) ? { x0, x1, y0, y1 } : { x0: -1, x1: 1, y0: -1, y1: 1 }
   }, [lvl, site, building, massTop, topDown, centre, yaw]) // eslint-disable-line
-  // the part of the map you can actually see: the panels cover the rest
-  // The borders use the full width: on the desktop the side panel floats over the map, so the map runs under it to the
-  // window's left edge instead of stopping at the panel and leaving a blank strip there. (The phone's panels are the top
-  // and bottom margins, which still count.) Framing a place still uses the panel margin, so it lands beside the panel.
-  const visW = Math.max(120, size.w), visH = Math.max(120, size.h - (pad?.t ?? 0) - (pad?.b ?? 0))
+  // The borders use the whole window: the panels float over the map (the side panel on the desktop, the top and bottom
+  // panels on a phone), so the map runs under them to the window's edges instead of stopping at a panel and leaving a
+  // blank strip of background behind it. Framing a place still uses the panel margins, so it lands between the panels.
+  const visW = Math.max(120, size.w), visH = Math.max(120, size.h)
   const zoomFit = useMemo(() => {
     // the map still covers the view: zooming out stops when its borders reach the edges, so there is never a band of
     // empty background around it. The campus is far wider than it is deep, so at that point the far ends of it are
@@ -319,12 +319,17 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     const cw = contentBox.x1 - contentBox.x0, ch = contentBox.y1 - contentBox.y0
     return Math.max(0.02, (Math.min(cw / visW, ch / visH) * size.h) / baseVh)
   }, [contentBox, visW, visH, size.h, baseVh])
-  // Keep the visible part of the map inside those borders. When the map is smaller than the view in one direction
-  // it is centred in it instead, so zooming right out never leaves the map off to one side.
+  // The zoom at which the campus turns into the 3D scene. On a tall, narrow phone screen the zoom-out limit above
+  // comes before MASS_ZOOM, so the scene was never reached: the phone stayed on one floor plan. There it starts a little
+  // before the limit instead, so the phone opens on the whole campus and zooming out shows it. Screens that reach
+  // MASS_ZOOM keep it.
+  const massAt = zoomFit >= MASS_ZOOM ? MASS_ZOOM : zoomFit * 0.8
+  // Keep the view inside those borders. When the map is smaller than the view in one direction it is centred in it
+  // instead, so zooming right out never leaves the map off to one side.
   const clampView = (t: V3, z: number): V3 => {
-    const vh = baseVh * z, vw = vh * aspect, kk = vh / size.h, sp = Math.sin(pitch)
-    const w = vw, h = vh - ((pad?.t ?? 0) + (pad?.b ?? 0)) * kk // full width (see visW above)
-    const ox = 0, oy = (((pad?.t ?? 0) - (pad?.b ?? 0)) * kk) / 2
+    const vh = baseVh * z, vw = vh * aspect, sp = Math.sin(pitch)
+    const w = vw, h = vh // the whole window (see visW above)
+    const ox = 0, oy = 0
     const rt: V3 = [t[0] - centre[0], 0, t[2] - centre[2]]
     let vx = dot(rt, right) + ox, vy = -dot(rt, up) + oy
     vx = w >= contentBox.x1 - contentBox.x0 ? (contentBox.x0 + contentBox.x1) / 2 : Math.min(contentBox.x1 - w / 2, Math.max(contentBox.x0 + w / 2, vx))
@@ -373,7 +378,7 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   const vw = vh * aspect
   const k = vh / size.h // metres per screen pixel
   const pxPerM = 1 / k
-  const massMode = !!mass && mass.filter(m => m.levels.some(l => l.elev <= 0.01)).length >= 2 && !topDown && zoom >= MASS_ZOOM // a campus (2+ blocks on the ground); one building stays a floor plan
+  const massMode = !!mass && mass.filter(m => m.levels.some(l => l.elev <= 0.01)).length >= 2 && !topDown && zoom >= massAt // a campus (2+ blocks on the ground); one building stays a floor plan
   // While the rendered 3D campus is showing, the floor plan underneath (slabs, walls, windows, rooms, SVG ground) is
   // hidden by the stylesheet. It is built in the background once the campus has been still for a moment (planWarm,
   // below), so zooming in to a floor only has to show it instead of building the whole floor in that one frame. While
@@ -1040,7 +1045,7 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
       }
       if (hit) {
         const span = Math.max(hit.box[1] - hit.box[0], hit.box[3] - hit.box[2]) * 1.25
-        flyTo(c => ({ ...c, t: [hit!.centre[0], 0, hit!.centre[1]], zoom: Math.min(MASS_ZOOM * 0.8, zoomFit, Math.max(0.02, span / aspect / baseVh)) }))
+        flyTo(c => ({ ...c, t: [hit!.centre[0], 0, hit!.centre[1]], zoom: Math.min(massAt * 0.8, zoomFit, Math.max(0.02, span / aspect / baseVh)) }))
         // the floor plan only shows the floor being looked at: tell the app which block, so it can switch to a floor
         // that block has (a 4-storey block looked at on Level 6 would otherwise show nothing at all)
         onBlock?.(hit.name)
@@ -1094,8 +1099,8 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   return (
     <div className={`mapview${topDown ? ' flat' : ''}${site ? ' has-site' : ''}`} ref={ref}>
       {mass && campus3d !== 'failed' && <Suspense fallback={null}>
-        <Campus3D building={building} mass={mass} floor={floor} visible={massMode} width={size.w} height={size.h}
-          view={{ centre, right, up, fwd, at: view, vw, vh }} onReady={() => setCampus3d('ready')} onFail={() => setCampus3d('failed')} />
+        <Campus3D building={building} mass={mass} floor={floor} visible={massMode} width={size.w + 2 * C3D_PAD} height={size.h + 2 * C3D_PAD}
+          view={{ centre, right, up, fwd, at: view, vw: vw + 2 * C3D_PAD * k, vh: vh + 2 * C3D_PAD * k }} onReady={() => setCampus3d('ready')} onFail={() => setCampus3d('failed')} />
       </Suspense>}
       <svg ref={svgRef} className={[onPick ? 'pickable' : '', rooms ? 'has-rooms' : '', pxPerM < 2 ? 'far' : '', massMode ? 'mass' : ''].filter(Boolean).join(' ') || undefined} viewBox={`${view[0] - vw / 2} ${view[1] - vh / 2} ${vw} ${vh}`} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
         onContextMenu={e => e.preventDefault()} onDoubleClick={e => { const [px, py] = fromCentre(e.clientX, e.clientY); zoomBy(0.6, px, py) }} role="img" aria-label={`${lvl.name} map`}>

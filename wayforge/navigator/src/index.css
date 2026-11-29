@@ -456,6 +456,9 @@ html, body { overflow-x: hidden; }
 .mass .m-wall, .mass .m-slab, .mass .m-slab-side, .mass .m-zone, .mass .m-room { display: none; }
 /* ---- rendered campus (Campus3D.tsx): a canvas under the map's SVG, which stays on top for labels and input ---- */
 .campus3d { position: absolute; inset: 0; pointer-events: none; will-change: transform; } /* glides on its own layer during a gesture */
+/* drawn 120 px past each edge of the map (C3D_PAD in MapView.tsx), so a pan or a zoom out glides the scene in at the
+   edges instead of the background until the campus is redrawn */
+.mapview > .campus3d { inset: -120px; }
 .campus3d canvas { display: block; width: 100%; height: 100%; }
 .mapview > svg { position: relative; }
 /* ---- surroundings: water, green areas, roads, neighbouring buildings, trees, landmark signs ---- */
