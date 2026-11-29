@@ -249,13 +249,13 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   // one). Re-rendering every element of a big floor on every wheel step was what made zooming into a floor lag;
   // it also means crossing between the 3D campus and a floor plan costs one redraw, not one per step.
   const liveCam = useRef<Cam>(cam)
-  const glide = useRef({ dirty: false, since: 0, timer: 0 })
+  const glide = useRef({ dirty: false, since: 0, timer: 0, zoomed: false })
   // every other camera change (rotation, reset, a new level, a tapped block) starts from where the glide got to
   const setCam = (f: Cam | ((c: Cam) => Cam)) => {
     const g = glide.current
     if (g.timer) { clearTimeout(g.timer); g.timer = 0 }
     const wasDirty = g.dirty
-    g.dirty = false; g.since = 0
+    g.dirty = false; g.since = 0; g.zoomed = false
     setCamState(c => { const base = wasDirty ? liveCam.current : c; return typeof f === 'function' ? f(base) : f })
   }
   const { t: target, zoom, yaw } = cam
@@ -566,8 +566,13 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   // elements. Shown once you are zoomed in to rooms, and left out while the map is being turned.
   const furnWorld = useMemo(() => rooms ? furnish(lvl.floors, rooms.cls, rooms.names) : null, [rooms, lvl])
   const showFurn = !!furnWorld && !massMode && pxPerM >= FURN_FROM && !turning
+  // projected once you first zoom in to rooms, and kept while the floor and rotation stay the same, so zooming back
+  // and forth across FURN_FROM only hides and shows it instead of rebuilding it
+  const [furnWanted, setFurnWanted] = useState(false)
+  if (showFurn && !furnWanted) setFurnWanted(true)
+  useEffect(() => { setFurnWanted(false) }, [lvl, yaw, topDown]) // eslint-disable-line react-hooks/set-state-in-effect
   const furnProj = useMemo(() => {
-    if (!showFurn || !furnWorld) return null
+    if (!furnWanted || !furnWorld) return null
     const f2 = (p: V3) => { const q = proj(p); return q[0].toFixed(2) + ',' + q[1].toFixed(2) }
     // per piece: kind, top outline, shadow outline, and its centre on screen (for culling)
     const out: { kind: string; d: string; sh: string; x: number; y: number }[] = []
@@ -579,15 +584,15 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
       }
     }
     return out
-  }, [showFurn, furnWorld, centre, yaw, topDown]) // eslint-disable-line
+  }, [furnWanted, furnWorld, centre, yaw, topDown]) // eslint-disable-line
   const furnShapes = useMemo(() => {
-    if (!furnProj) return null
+    if (!furnProj || !showFurn) return null
     const x0 = view[0] - vw, x1 = view[0] + vw, y0 = view[1] - vh, y1 = view[1] + vh // the view and half a view round it
     const d = new Map<string, string>()
     let sh = ''
     for (const f of furnProj) if (f.x > x0 && f.x < x1 && f.y > y0 && f.y < y1) { d.set(f.kind, (d.get(f.kind) ?? '') + f.d); sh += f.sh }
     return <g className="m-furn">{sh && <path className="f-shadow" d={sh} />}{[...d].map(([kind, p]) => <path key={kind} className={`f-${kind}`} d={p} />)}</g>
-  }, [furnProj, view[0], view[1], vw, vh]) // eslint-disable-line
+  }, [furnProj, showFurn, view[0], view[1], vw, vh]) // eslint-disable-line
   // ---- 3D campus: blocks far to near, each floor a slab with walls, window bands and a roof ----
   const massShapes = useMemo(() => {
     // Built only while it is drawn: the rendered campus (Campus3D) takes its place once ready.
@@ -832,9 +837,14 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     const g = glide.current, now = performance.now()
     g.dirty = true
     if (!g.since) g.since = now
+    if (f !== 1) g.zoomed = true
     applyGlide()
     if (g.timer) clearTimeout(g.timer)
-    g.timer = window.setTimeout(() => { g.timer = 0; g.dirty = false; g.since = 0; setCamState(liveCam.current) }, Math.max(0, Math.min(140, 600 - (now - g.since))))
+    // A pan is redrawn every 0.6 s while it goes on, to fill in the ground it brings on screen. A zoom is not: the
+    // whole picture is drawn, so scaling it shows everything already, and a redraw at a new scale makes the browser
+    // paint the entire floor again - doing that mid-zoom was what still made zooming heavier than panning.
+    const wait = g.zoomed ? 180 : Math.max(0, Math.min(140, 600 - (now - g.since)))
+    g.timer = window.setTimeout(() => { g.timer = 0; g.dirty = false; g.since = 0; g.zoomed = false; setCamState(liveCam.current) }, wait)
   }
   useEffect(() => () => clearTimeout(glide.current.timer), [])
   const schedule = () => { if (!queue.current.raf) queue.current.raf = requestAnimationFrame(() => { queue.current.raf = 0; flush() }) }
