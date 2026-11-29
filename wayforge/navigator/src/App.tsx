@@ -84,7 +84,10 @@ const sound = (name: 'tap' | 'screen' | 'arrive', volume: number) => {
     })
   } catch { /* no sound is fine */ }
 }
-const TAP = 0.15, SOFT = 0.12, ARRIVE = 0.25 // gain: about -16, -18 and -12 dB under the files' own level
+// gain per sound. The files are quiet already (peaks: tap 0.24, screen 0.31, arrive 0.48 of full scale), so these
+// put each at a gentle but audible -12 to -14 dBFS. The old 0.15 / 0.12 / 0.25 left the click and the start sound
+// near -29 dBFS - a 22 ms click that quiet could not be heard at all.
+const TAP = 0.8, SOFT = 0.6, ARRIVE = 0.5
 const PAGE = 30
 type Detector = { detect: (v: HTMLVideoElement) => Promise<{ rawValue: string }[]> }
 const qrSupported = typeof window !== 'undefined' && 'BarcodeDetector' in window && !!navigator.mediaDevices?.getUserMedia
