@@ -58,13 +58,14 @@ const KIND_NAME: Record<Kind, string> = { toilet: 'Toilets', stairs: 'Stairs', l
 
 // storage (can throw in private mode)
 const pref = { get: (k: string) => { try { return localStorage.getItem(k) } catch { return null } }, set: (k: string, v: string) => { try { localStorage.setItem(k, v) } catch { /* ignore */ } } }
-// Sound, used sparingly (phone test: the clicks were too loud and too often): only starting a route, each next step
-// and arriving make a sound, quietly. Web Audio instead of <audio>: iPhone Safari ignores <audio>.volume (so every click
+// Sound, used sparingly (phone test: the clicks were too loud and too often): a quiet click on the trip buttons
+// (next step, pause, resume, end trip), a soft sound on starting a route and a chime on arriving. Nothing else.
+// Web Audio instead of <audio>: iPhone Safari ignores <audio>.volume (so every click
 // played at full volume) and plays <audio> through the silent switch; Web Audio follows the switch, and the gain works.
 // 'ambient' (Safari 16.4+) also lets the user's own music keep playing under it.
 let actx: AudioContext | null = null
 const sfxBufs = new Map<string, Promise<AudioBuffer | null>>()
-const sound = (name: 'screen' | 'arrive', volume: number) => {
+const sound = (name: 'tap' | 'screen' | 'arrive', volume: number) => {
   try {
     const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
     if (!AC) return
@@ -83,7 +84,7 @@ const sound = (name: 'screen' | 'arrive', volume: number) => {
     })
   } catch { /* no sound is fine */ }
 }
-const SOFT = 0.12, ARRIVE = 0.25 // gain: about -18 dB and -12 dB under the files' own level
+const TAP = 0.15, SOFT = 0.12, ARRIVE = 0.25 // gain: about -16, -18 and -12 dB under the files' own level
 const PAGE = 30
 type Detector = { detect: (v: HTMLVideoElement) => Promise<{ rawValue: string }[]> }
 const qrSupported = typeof window !== 'undefined' && 'BarcodeDetector' in window && !!navigator.mediaDevices?.getUserMedia
@@ -589,11 +590,11 @@ export default function App() {
     setStack(st => [...st.filter(s => !['where', 'find', 'blocks', 'levels', 'qr', 'guide', 'arrived', 'nearby', 'nearroute'].includes(s)), 'routes'])
   }
   const startGuide = () => { setLegIdx(0); setTurnsOpen(false); setTripOpen(false); sound('screen', SOFT); go('guide') }
-  const pauseTrip = () => { setTurnsOpen(false); setTripOpen(false); setStack(st => [...st.filter(s => s !== 'guide'), 'paused']) }
-  const resumeTrip = () => setStack(st => [...st.filter(s => s !== 'paused'), 'guide'])
-  const nextLeg = () => { setTurnsOpen(false); if (li + 1 >= legs.length) { sound('arrive', ARRIVE); setStack(['explore', 'arrived']) } else { sound('screen', SOFT); setLegIdx(li + 1) } }
+  const pauseTrip = () => { sound('tap', TAP); setTurnsOpen(false); setTripOpen(false); setStack(st => [...st.filter(s => s !== 'guide'), 'paused']) }
+  const resumeTrip = () => { sound('tap', TAP); setStack(st => [...st.filter(s => s !== 'paused'), 'guide']) }
+  const nextLeg = () => { setTurnsOpen(false); if (li + 1 >= legs.length) { sound('arrive', ARRIVE); setStack(['explore', 'arrived']) } else { sound('tap', TAP); setLegIdx(li + 1) } }
   const finish = () => { if (dest) { setStart(dest); setFloor(dest.level); setBlock(dest.block) } setDest(null); setConfirmed(false); setStack(['explore']) }
-  const endRoute = () => { setAsking(false); setStack(st => st.filter(s => s !== 'guide' && s !== 'paused')) }
+  const endRoute = () => { sound('tap', TAP); setAsking(false); setStack(st => st.filter(s => s !== 'guide' && s !== 'paused')) }
   const pickOption = (c: 'shortest' | 'stepfree') => { setChoice(c); pref.set('wayforge.stepFree', c === 'stepfree' ? '1' : '0') }
   const fromQr = (text: string): string | null => {
     let key: string | null = text.trim()
@@ -830,7 +831,7 @@ export default function App() {
         <Head title={'Paused'} sub={dest ? `Step ${li + 1} of ${legs.length} · ${!routes?.same && choice === 'stepfree' ? 'Step-free' : 'Shortest route'}` : undefined} />
         <p className="sx-note sx-inline">Your place in the route is kept. Resume picks up at the same step.</p>
         <div className="sx-row">
-          <button className="sx-btn grey" onClick={() => setAsking(true)}>End trip</button>
+          <button className="sx-btn grey" onClick={() => { sound('tap', TAP); setAsking(true) }}>End trip</button>
           <button className="sx-btn red" onClick={resumeTrip}>Resume →</button>
         </div>
         <button className="sx-link" onClick={() => { setTripOpen(false); openPicker('where') }}>I'm lost · update my location</button>
