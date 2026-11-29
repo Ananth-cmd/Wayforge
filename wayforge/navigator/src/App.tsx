@@ -65,22 +65,57 @@ const pref = { get: (k: string) => { try { return localStorage.getItem(k) } catc
 // 'ambient' (Safari 16.4+) also lets the user's own music keep playing under it.
 let actx: AudioContext | null = null
 const sfxBufs = new Map<string, Promise<AudioBuffer | null>>()
-const sound = (name: 'tap' | 'screen' | 'arrive', volume: number) => {
+type Sfx = 'tap' | 'screen' | 'arrive'
+const SFX: Sfx[] = ['tap', 'screen', 'arrive']
+const sfxUrl = (name: Sfx) => `${import.meta.env.BASE_URL}audio/${name}.wav`
+// fetched and decoded once each (the callback form of decodeAudioData, for older iPhones)
+const loadSfx = (ctx: AudioContext, name: Sfx) => {
+  if (!sfxBufs.has(name)) sfxBufs.set(name, fetch(sfxUrl(name)).then(r => { if (!r.ok) throw new Error(String(r.status)); return r.arrayBuffer() })
+    .then(a => new Promise<AudioBuffer>((ok, no) => ctx.decodeAudioData(a, ok, no))).catch(() => null))
+  return sfxBufs.get(name)!
+}
+// The one audio context, made on the first tap and woken whenever it is not running: phones only let sound start
+// from a tap, and an iPhone leaves it 'interrupted' (not just 'suspended') after a call, locking the screen or
+// another app playing - waking only a 'suspended' one, as before, left the app silent from then on.
+const audioCtx = (): AudioContext | null => {
   try {
     const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-    if (!AC) return
+    if (!AC) return null
     if (!actx) {
       try { (navigator as Navigator & { audioSession?: { type: string } }).audioSession!.type = 'ambient' } catch { /* not Safari */ }
       actx = new AC()
+      for (const n of SFX) void loadSfx(actx, n) // ready before the first button that plays one
     }
-    const ctx = actx
-    if (ctx.state === 'suspended') void ctx.resume().catch(() => {})
-    if (!sfxBufs.has(name)) sfxBufs.set(name, fetch(`${import.meta.env.BASE_URL}audio/${name}.wav`).then(r => r.arrayBuffer()).then(a => ctx.decodeAudioData(a)).catch(() => null))
-    void sfxBufs.get(name)!.then(buf => {
-      if (!buf) return
+    if (actx.state !== 'running') void actx.resume().catch(() => {})
+    return actx
+  } catch { return null }
+}
+// Every tap or key press (anywhere) makes sure audio is unlocked, so a sound started a moment later - after its file
+// has loaded, or from a button whose own handler runs late - is allowed to play. iPhone Safari only unlocks on a
+// sound started inside the tap itself, so a silent one-sample sound is played there too. Nothing happens once the
+// context is running, and coming back to the app wakes it again.
+if (typeof window !== 'undefined') {
+  const unlock = () => {
+    if (actx && actx.state === 'running') return
+    const ctx = audioCtx()
+    if (!ctx) return
+    try { const b = ctx.createBuffer(1, 1, 22050), src = ctx.createBufferSource(); src.buffer = b; src.connect(ctx.destination); src.start(0) } catch { /* fine */ }
+  }
+  for (const ev of ['touchend', 'pointerup', 'click', 'keydown']) window.addEventListener(ev, unlock, { capture: true, passive: true })
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && actx && actx.state !== 'running') void actx.resume().catch(() => {}) })
+}
+const sound = (name: Sfx, volume: number) => {
+  try {
+    const ctx = audioCtx()
+    // no Web Audio at all, or the file would not decode: a plain <audio> instead, so there is still a sound
+    const plain = () => { try { const el = new Audio(sfxUrl(name)); el.volume = Math.min(1, volume); void el.play().catch(() => {}) } catch { /* no sound is fine */ } }
+    if (!ctx) { plain(); return }
+    void loadSfx(ctx, name).then(buf => {
+      if (!buf) { plain(); return }
+      if (ctx.state !== 'running') void ctx.resume().catch(() => {})
       const src = ctx.createBufferSource(), gain = ctx.createGain()
       src.buffer = buf; gain.gain.value = volume
-      src.connect(gain).connect(ctx.destination); src.start()
+      src.connect(gain).connect(ctx.destination); src.start(0)
     })
   } catch { /* no sound is fine */ }
 }

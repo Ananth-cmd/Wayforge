@@ -308,7 +308,9 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     const a = vx - ox, b = -(vy - oy) / sp
     return [centre[0] + right[0] * a + fwdH[0] * b, 0, centre[2] + right[2] * a + fwdH[2] * b]
   }
-  const reset = () => setCam(framed())
+  // back to the starting view, but never further out than the zoom-out limit the - button stops at (framing the whole
+  // floor could ask for more than that, so reset used to show the map smaller than zooming out ever could)
+  const reset = () => { const f = framed(), z = Math.min(f.zoom, zoomFit); setCam({ ...f, zoom: z, t: clampView(f.t, z) }) }
   // the borders moved (window resized, a panel opened, 3D <-> 2D, map turned): pull the view back inside them
   useEffect(() => { setCam(c => { const z = Math.min(c.zoom, zoomFit), t = clampView(c.t, z); return z === c.zoom && t[0] === c.t[0] && t[2] === c.t[2] ? c : { ...c, zoom: z, t } }) }, [zoomFit, contentBox]) // eslint-disable-line
   // changing level keeps the view: same spot, same scale, same rotation (the levels share one plan), so you stay on
