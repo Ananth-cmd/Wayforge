@@ -950,3 +950,55 @@ html, body { overflow-x: hidden; }
 .f-sink { fill: #ffffff; stroke: #87a7a2; stroke-width: 0.03; }
 .f-counter { fill: #d9c9aa; stroke: #ac9670; stroke-width: 0.04; }
 .mass .m-furn { display: none; }
+
+/* ---- 29 Nov: map first, less chrome (phone test feedback) ----
+   text down 1-2 px, tighter cards, the instruction panel stops above the bottom card and its turn list scrolls,
+   route options read as "3 min" over "109 m · stairs" so they fit next to the close button */
+.sx { font-size: 14px; }
+.sx h1 { font-size: 20px; }
+.sx h2 { font-size: 18px; }
+
+/* top stack: never runs under the bottom card. only the instruction panel shrinks, its turn list scrolls */
+.sx-top { gap: 10px; max-height: calc(100% - var(--sx-cover-b, 0px) - 28px - env(safe-area-inset-top)); }
+.sx-top > * { flex: none; }
+.sx-top > .sx-banner { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.sx-banner { border-radius: 18px; }
+.sx-banner-main { flex: none; min-height: 0; gap: 12px; padding: 12px 14px 12px 16px; }
+.sx-banner-ico .ico { width: 24px; height: 24px; }
+.sx-banner b { font-size: 19px; letter-spacing: -0.2px; }
+.sx-banner small { margin-top: 3px; font-size: 12px; }
+.sx-banner-more { width: 26px; height: 26px; }
+.sx-turns { flex: 1 1 auto; min-height: 0; max-height: 40vh; padding: 2px 16px 12px 52px; gap: 8px; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.sx-turns li { font-size: 12.5px; }
+.sx-turns .ico { width: 16px; height: 16px; }
+
+/* trip card and the trip bar while walking */
+.sx-trip { padding: 4px; border-radius: 18px; }
+.sx-trip-row { gap: 12px; padding: 7px 8px 7px 12px; }
+.sx-trip-rows::before { left: 22px; top: 30px; bottom: 30px; }
+.sx-trip-txt small { font-size: 9.5px; }
+.sx-trip-txt b { margin-top: 1px; font-size: 15px; }
+.sx-tripsum { border-radius: 18px; }
+.sx-tripsum-main { min-height: 48px; gap: 10px; padding: 6px 12px; }
+.sx-tripsum-txt b { font-size: 15px; }
+.sx-tripsum-txt small { margin-top: 1px; font-size: 11.5px; }
+.sx-chips button { font-size: 14px; }
+
+/* cards */
+.sx-card { gap: 12px; padding: 18px 16px 16px; border-radius: 18px; }
+.sx-card::before { top: 7px; width: 36px; margin-left: -18px; }
+.sx-compact { padding: 10px; }
+.sx-compact::before { display: none; }
+.sx-card-top { display: flex; align-items: center; gap: 8px; }
+.sx-card-top > :first-child { flex: 1; min-width: 0; }
+.sx-head p { margin-top: 4px; font-size: 12.5px; }
+.sx-btn { min-height: 46px; border-radius: 23px; font-size: 14px; }
+.sx-seg button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-height: 44px; padding: 4px 8px; font-size: 13px; line-height: 1.2; }
+.sx-seg button small { font-size: 11px; font-weight: 600; opacity: 0.8; white-space: nowrap; }
+.sx-steps li { font-size: 13px; }
+.sx-item { min-height: 58px; padding: 10px 14px; }
+.sx-item b { font-size: 14px; }
+@media (max-width: 360px) { .sx h1 { font-size: 19px; } .sx-banner b { font-size: 18px; } }
+/* turn list open on a phone: it pushes the level / 3D / zoom buttons down onto the 3D-2D switch, so they step aside
+   until it's closed (same as with a picker open) */
+.sx-phone:has(.sx-turns) .sx-side, .sx-phone:has(.sx-turns) .map-ctrl { display: none; }
