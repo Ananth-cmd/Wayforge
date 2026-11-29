@@ -56,6 +56,8 @@ import { drawnRoute } from './routeline'
 import { treesOf } from './surroundings'
 import { wallFacades } from './facades'
 import { blockOf } from './massing'
+import { furnish } from './interiors'
+import type { FurnKind } from './interiors'
 
 type Props = {
   building: Building
@@ -282,6 +284,63 @@ function floorMesh(b: Building, li: number, keep?: Keep): FloorMesh {
   return out
 }
 
+// Furniture for one floor (the same layouts as the 2D map, from interiors.ts), as one mesh of upright prisms at real
+// heights: desks, chairs, benches, shelves, tables, plants, boards, sofas, cubicle walls, basins and counters.
+// Cached per building and floor like floorMesh; with keep, only that part of the floor (not cached).
+const FURN3D: Record<FurnKind, { y0: number; y1: number; side: number; top: number }> = {
+  desk: { y0: 0, y1: 0.75, side: 0xc9a979, top: 0xe8d6b2 }, chair: { y0: 0, y1: 0.46, side: 0x6f8aa3, top: 0x8fa8bf },
+  bench: { y0: 0, y1: 0.9, side: 0xb9c6d0, top: 0xe8edf1 }, shelf: { y0: 0, y1: 1.8, side: 0x9b764f, top: 0xb48c62 },
+  table: { y0: 0, y1: 0.74, side: 0xc9ad7c, top: 0xefe3c8 }, plant: { y0: 0, y1: 1.0, side: 0x5d9159, top: 0x7db47a },
+  board: { y0: 0.9, y1: 2.0, side: 0xdfe5e8, top: 0xffffff }, sofa: { y0: 0, y1: 0.45, side: 0xa97f6d, top: 0xc9a08e },
+  stall: { y0: 0.15, y1: 1.9, side: 0x9fb4b0, top: 0xb7c8c4 }, sink: { y0: 0.8, y1: 0.92, side: 0xd8e4e2, top: 0xffffff },
+  counter: { y0: 0, y1: 0.9, side: 0xb8a582, top: 0xd9c9aa },
+}
+const furnCache = new WeakMap<Building, Map<number, THREE.BufferGeometry>>()
+function furnitureMesh(b: Building, li: number, keep?: Keep): THREE.BufferGeometry {
+  let m = furnCache.get(b)
+  if (!m) { m = new Map(); furnCache.set(b, m) }
+  const hit = keep ? undefined : m.get(li)
+  if (hit) return hit
+  const polys = b.levels[li].floors
+  const kind: string[] = polys.map(() => 'r-room'), names: string[] = polys.map(() => '')
+  if (polys.length > 1) {
+    const nodeAt = new Map(b.nodes.filter(n => n.level === li).map(n => [n.id, n.pos]))
+    for (const p of b.pois) {
+      const pos = nodeAt.get(p.node)
+      if (!pos) continue
+      const i = polys.findIndex(f => inPoly(pos[0], pos[1], f))
+      if (i < 0) continue
+      if (kind[i] === 'r-room') kind[i] = 'r-' + roomType(p.category ?? '', p.name ?? '') // as the 2D map picks it, so both draw the same layout
+      if (!names[i]) names[i] = p.name ?? ''
+    }
+  }
+  const pos: number[] = [], nor: number[] = [], col: number[] = []
+  const tone = new Map<number, THREE.Color>(), c = (hex: number) => { let t = tone.get(hex); if (!t) { t = new THREE.Color(hex); tone.set(hex, t) } return t }
+  if (polys.length > 1) for (const [k, list] of furnish(polys, kind, names)) {
+    const h = FURN3D[k], side = c(h.side), top = c(h.top)
+    for (const s of list) {
+      let cx = 0, cz = 0; for (const q of s) { cx += q[0]; cz += q[1] }
+      if (keep && !keep(cx / s.length, cz / s.length)) continue
+      const v = s.map(([x, z]) => [x, -z]) // scene x / z
+      // wind the outline so the side normals point outwards
+      let a = 0; for (let i = 0; i < v.length; i++) { const q = v[(i + 1) % v.length]; a += v[i][0] * q[1] - q[0] * v[i][1] }
+      if (a > 0) v.reverse()
+      for (let i = 0; i < v.length; i++) {
+        const p0 = v[i], p1 = v[(i + 1) % v.length], dx = p1[0] - p0[0], dz = p1[1] - p0[1], l = Math.hypot(dx, dz) || 1
+        const n = [-dz / l, 0, dx / l]
+        for (const [x, y, z] of [[p0[0], h.y0, p0[1]], [p1[0], h.y0, p1[1]], [p1[0], h.y1, p1[1]], [p0[0], h.y0, p0[1]], [p1[0], h.y1, p1[1]], [p0[0], h.y1, p0[1]]]) { pos.push(x, y, z); nor.push(n[0], n[1], n[2]); col.push(side.r, side.g, side.b) }
+      }
+      for (let i = 1; i + 1 < v.length; i++) for (const q of [v[0], v[i], v[i + 1]]) { pos.push(q[0], h.y1, q[1]); nor.push(0, 1, 0); col.push(top.r, top.g, top.b) }
+    }
+  }
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3))
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
+  if (!keep) m.set(li, g)
+  return g
+}
+
 // The outside walls of one floor for the see-through building in the overview: one box per exterior wall in the
 // finish of its block, 1 m high (the mesh is stretched to the storey height), no inside walls, doors or glass.
 // Cached per building and floor like floorMesh; with keep, only that part of the floor (not cached).
@@ -425,6 +484,7 @@ export default function Route3D({ building, legs, stage, start, dest, names, cap
     const ghostWall = mat(new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.12, depthWrite: false }))
     const glassMat = mat(new THREE.MeshLambertMaterial({ color: 0x9fd4ee, emissive: 0x4a90b8, emissiveIntensity: 0.35, transparent: true, opacity: 0.82 }))
     const doorMat = mat(new THREE.MeshLambertMaterial({ vertexColors: true }))
+    const furnMat = mat(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }))
     // the walked line on each floor, as segments, so each door can ask whether the route goes through it
     const walkSegs = new Map<number, [Vec2, Vec2][]>()
     for (const l of use) {
@@ -448,8 +508,9 @@ export default function Route3D({ building, legs, stage, start, dest, names, cap
       const lf = new THREE.Mesh(geo(doorLeaves(building, li, walkSegs.get(li) ?? [])), doorMat); lf.position.y = y; scene.add(lf)
       if (li > topSolid) above.push(lf)
       const gl = new THREE.Mesh(g.glass, glassMat); gl.position.y = y; gl.renderOrder = 2; scene.add(gl)
-      if (li > topSolid) above.push(d, gl)
-      fullSolid.push(f, w, d, lf, gl)
+      const fu = new THREE.Mesh(furnitureMesh(building, li), furnMat); fu.position.y = y; scene.add(fu)
+      if (li > topSolid) above.push(d, gl, fu)
+      fullSolid.push(f, w, d, lf, gl, fu)
     }
 
     // The part of a route floor the overview shows solid. A level spans the whole campus, so only the blocks the
@@ -492,7 +553,8 @@ export default function Route3D({ building, legs, stage, start, dest, names, cap
           const g = floorMesh(building, li, keep)
           for (const k of Object.values(g)) geo(k)
           const parts = [new THREE.Mesh(g.floor, solidFloor), new THREE.Mesh(g.walls, solidWall), new THREE.Mesh(g.doors, doorMat),
-            new THREE.Mesh(geo(doorLeaves(building, li, walkSegs.get(li) ?? [], keep)), doorMat), new THREE.Mesh(g.glass, glassMat)]
+            new THREE.Mesh(geo(doorLeaves(building, li, walkSegs.get(li) ?? [], keep)), doorMat), new THREE.Mesh(g.glass, glassMat),
+            new THREE.Mesh(geo(furnitureMesh(building, li, keep)), furnMat)]
           parts[4].renderOrder = 2
           const f = new THREE.Mesh(geo(floorMesh(building, li, rest).floor), slab)
           const w = new THREE.Mesh(geo(shellMesh(building, li, rest)), skin); w.scale.y = span(li)
