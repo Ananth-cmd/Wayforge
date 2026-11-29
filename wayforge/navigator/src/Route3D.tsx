@@ -106,6 +106,25 @@ const inPoly = (x: number, z: number, poly: Vec2[]) => {
   }
   return inside
 }
+const polyArea = (p: Vec2[]) => { let a = 0; for (let i = 0; i < p.length; i++) { const q = p[(i + 1) % p.length]; a += p[i][0] * q[1] - q[0] * p[i][1] } return Math.abs(a) / 2 }
+// The room a point (a place) is in: the SMALLEST outline that contains it. A corridor's outline can surround the
+// rooms off it, so taking the first outline found gave a stair's place to the corridor round it.
+function roomFinder(polys: Vec2[][]) {
+  const box = polys.map(f => { let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity; for (const [x, z] of f) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z) } return [x0, x1, z0, z1] })
+  const area = polys.map(polyArea)
+  const at = (x: number, z: number) => {
+    let best = -1
+    for (let i = 0; i < polys.length; i++) { const q = box[i]; if (x >= q[0] && x <= q[1] && z >= q[2] && z <= q[3] && (best < 0 || area[i] < area[best]) && inPoly(x, z, polys[i])) best = i }
+    return best
+  }
+  return { at, area }
+}
+// A stair or lift is never bigger than this (m2): a stair / lift place whose point lands in a bigger outline (a
+// corridor round it, when its own room was not drawn) does not make that corridor a stair or a lift shaft.
+const VERT_MAX = 90
+const LIFT_MIN = 4 // m2: a lift room smaller than this is a sliver the engine traced, not the shaft
+const LIFT_SIZE = 2.2 // m: the shaft drawn for such a lift
+const centroid = (f: Vec2[]): Vec2 => { let x = 0, z = 0; for (const q of f) { x += q[0]; z += q[1] } return [x / f.length, z / f.length] }
 
 // Floor tile and wall panel textures, drawn once on a 128 px canvas and repeated. Both are near white, so the vertex
 // colour of each room and wall stays visible through them.
@@ -219,16 +238,20 @@ function floorMesh(b: Building, li: number, keep?: Keep): FloorMesh {
   // link bridges take the colour given in the surroundings
   const polys = lvl.floors
   const inPart = (f: Vec2[]) => { if (!keep) return true; let x = 0, z = 0; for (const q of f) { x += q[0]; z += q[1] } return keep(x / f.length, z / f.length) }
-  const box = polys.map(f => { let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity; for (const [x, z] of f) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z) } return [x0, x1, z0, z1] })
   const type: string[] = polys.map(() => (polys.length > 1 ? 'room' : 'corr'))
   const tint: (string | undefined)[] = polys.map(() => undefined)
   if (polys.length > 1) {
     const nodeAt = new Map(b.nodes.filter(n => n.level === li).map(n => [n.id, n.pos]))
+    const rf = roomFinder(polys)
     const bridge = new Map((b.surroundings?.bridges ?? []).map(x => [x.room, x.colour]))
     for (const p of b.pois) {
       const pos = nodeAt.get(p.node)
       if (!pos) continue
-      for (let i = 0; i < polys.length; i++) { const q = box[i]; if ((type[i] === 'room' || bridge.has(p.id)) && pos[0] >= q[0] && pos[0] <= q[1] && pos[1] >= q[2] && pos[1] <= q[3] && inPoly(pos[0], pos[1], polys[i])) { if (type[i] === 'room') type[i] = roomType(p.category ?? '', p.name ?? ''); tint[i] ??= bridge.get(p.id); break } }
+      const i = rf.at(pos[0], pos[1])
+      if (i < 0) continue
+      const t = roomType(p.category ?? '', p.name ?? '')
+      if (type[i] === 'room' && !((t === 'stair' || t === 'lift') && rf.area[i] > VERT_MAX)) type[i] = t
+      tint[i] ??= bridge.get(p.id)
     }
   }
   const fp: number[] = [], fc: number[] = [], fu: number[] = [], col = new THREE.Color(), white = new THREE.Color(0xffffff)
@@ -310,12 +333,14 @@ function roomKinds(b: Building, li: number) {
   const kind: string[] = polys.map(() => 'r-room'), names: string[] = polys.map(() => '')
   if (polys.length > 1) {
     const nodeAt = new Map(b.nodes.filter(n => n.level === li).map(n => [n.id, n.pos]))
+    const rf = roomFinder(polys)
     for (const p of b.pois) {
       const pos = nodeAt.get(p.node)
       if (!pos) continue
-      const i = polys.findIndex(f => inPoly(pos[0], pos[1], f))
+      const i = rf.at(pos[0], pos[1])
       if (i < 0) continue
-      if (kind[i] === 'r-room') kind[i] = 'r-' + roomType(p.category ?? '', p.name ?? '')
+      const t = roomType(p.category ?? '', p.name ?? '')
+      if (kind[i] === 'r-room' && !((t === 'stair' || t === 'lift') && rf.area[i] > VERT_MAX)) kind[i] = 'r-' + t
       if (!names[i]) names[i] = p.name ?? ''
     }
   }
@@ -345,7 +370,20 @@ function stairsAndLifts(b: Building, li: number, keep?: Keep): THREE.BufferGeome
   if (!m) { m = new Map(); vertCache.set(b, m) }
   const hit = keep ? undefined : m.get(li)
   if (hit) return hit
-  const lvl = b.levels[li], polys = lvl.floors, { kind } = roomKinds(b, li), next = b.levels[li + 1]
+  const lvl = b.levels[li], polys = lvl.floors, next = b.levels[li + 1]
+  // which rooms are stairs and lifts: from the places' category (a 'Lift Lobby' is a lobby, not a lift shaft), in
+  // the smallest outline round each, and never one bigger than VERT_MAX
+  const kind: string[] = polys.map(() => ''), rf = roomFinder(polys), lone: Vec2[] = []
+  const nodeAt = new Map(b.nodes.filter(n => n.level === li).map(n => [n.id, n.pos]))
+  for (const p of b.pois) {
+    const c = (p.category ?? '').toLowerCase(), v = c === 'lift' ? 'r-lift' : c === 'stair' || c === 'stairs' ? 'r-stair' : ''
+    const pos = v ? nodeAt.get(p.node) : undefined
+    if (!pos) continue
+    const i = rf.at(pos[0], pos[1])
+    if (i >= 0 && rf.area[i] <= VERT_MAX) kind[i] = v
+    // a lift whose shaft the engine traced as a sliver (or not at all): drawn as a standard shaft at the lift itself
+    if (v === 'r-lift' && (i < 0 || rf.area[i] < LIFT_MIN)) lone.push(i >= 0 ? centroid(polys[i]) : pos)
+  }
   const rise = next ? Math.min(8, Math.max(2.4, next.elevation - lvl.elevation)) : 0
   const B = boxes()
   const treadTop = new THREE.Color(0xe9d7b3), treadSide = new THREE.Color(0xbf9f6e), landing = new THREE.Color(0xddc9a2)
@@ -353,7 +391,7 @@ function stairsAndLifts(b: Building, li: number, keep?: Keep): THREE.BufferGeome
   const doorMids = (lvl.doors ?? []).map(d => mid(d.a, d.b))
   polys.forEach((f, i) => {
     const k = kind[i]
-    if ((k !== 'r-stair' && k !== 'r-lift') || f.length < 3) return
+    if ((k !== 'r-stair' && k !== 'r-lift') || f.length < 3 || (k === 'r-lift' && rf.area[i] < LIFT_MIN)) return // sliver lifts: drawn below
     let cx = 0, cz = 0; for (const q of f) { cx += q[0]; cz += q[1] } cx /= f.length; cz /= f.length
     if (keep && !keep(cx, cz)) return
     // the room's frame: u along its longest edge, v across it; a, c are distances along u, v from the corner
@@ -406,6 +444,20 @@ function stairsAndLifts(b: Building, li: number, keep?: Keep): THREE.BufferGeome
       }
     }
   })
+  // the lifts with no proper room: a 2.2 m shaft lined up with the nearest wall
+  const walls = lvl.walls
+  for (const [x, z] of lone) {
+    if (keep && !keep(x, z)) continue
+    let ux = 1, uz = 0, bd = Infinity
+    for (const w of walls) {
+      const dx = w.b[0] - w.a[0], dz = w.b[1] - w.a[1], l2 = dx * dx + dz * dz
+      if (l2 < 0.25) continue
+      const t = Math.max(0, Math.min(1, ((x - w.a[0]) * dx + (z - w.a[1]) * dz) / l2)), d = (w.a[0] + dx * t - x) ** 2 + (w.a[1] + dz * t - z) ** 2
+      if (d < bd) { bd = d; const l = Math.sqrt(l2); ux = dx / l; uz = dz / l }
+    }
+    const h = LIFT_SIZE / 2
+    B.add(x - ux * h, -(z - uz * h), x + ux * h, -(z + uz * h), h, 0, WALL_H, shaft, shaftTop)
+  }
   const g = B.geometry()
   if (!keep) m.set(li, g)
   return g

@@ -539,7 +539,9 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     const polys = lvl.floors
     if (polys.length < 2) return null // one big slab: nothing to colour
     const box = polys.map(f => { let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity; for (const [x, z] of f) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z) } return [x0, x1, z0, z1] })
-    const which = (x: number, z: number) => { for (let i = 0; i < polys.length; i++) { const b = box[i]; if (x >= b[0] && x <= b[1] && z >= b[2] && z <= b[3] && inPoly(x, z, polys[i])) return i } return -1 }
+    // the room a point is in: the smallest outline round it (a corridor's outline can surround the rooms off it)
+    const area = polys.map(f => { let a = 0; for (let i = 0; i < f.length; i++) { const q = f[(i + 1) % f.length]; a += f[i][0] * q[1] - q[0] * f[i][1] } return Math.abs(a) / 2 })
+    const which = (x: number, z: number) => { let best = -1; for (let i = 0; i < polys.length; i++) { const b = box[i]; if (x >= b[0] && x <= b[1] && z >= b[2] && z <= b[3] && (best < 0 || area[i] < area[best]) && inPoly(x, z, polys[i])) best = i } return best }
     const cls: string[] = polys.map(() => 'r-room')
     const names: string[] = polys.map(() => '')
     const tint: (string | undefined)[] = polys.map(() => undefined) // per room: link bridge colour, if any
@@ -548,7 +550,8 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
       const n = node.get(p.node)
       if (!n || n.level !== floor) continue
       const c = roomClass(p.category ?? '', p.name ?? ''), i = which(n.pos[0], n.pos[1])
-      if (i >= 0 && cls[i] === 'r-room') cls[i] = c
+      // a stair / lift place does not make a big outline (a corridor round it) a stair or a lift
+      if (i >= 0 && cls[i] === 'r-room' && !((c === 'r-stair' || c === 'r-lift') && area[i] > 90)) cls[i] = c
       if (i >= 0 && !names[i]) names[i] = p.name ?? ''
       if (ICON_OF[c]) icons.push({ id: p.node, icon: ICON_OF[c] })
     }

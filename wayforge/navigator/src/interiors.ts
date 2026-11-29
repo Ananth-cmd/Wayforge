@@ -27,6 +27,10 @@ export function furnish(polys: Vec2[][], cls: string[], names: string[]): Furnit
     const poly = polys[ri], A = area(poly)
     let c = cls[ri]
     if (poly.length < 3 || A < 5 || A > 1500 || c === 'r-lift' || c === 'r-stair' || c === 'r-corr') continue
+    // a corridor nobody labelled (big but narrow: under 2.8 m wide on average, like the engine's corridor test) gets
+    // nothing - otherwise it was furnished as a long classroom
+    let per = 0; for (let i = 0; i < poly.length; i++) { const q = poly[(i + 1) % poly.length]; per += Math.hypot(q[0] - poly[i][0], q[1] - poly[i][1]) }
+    if (A > 40 && (2 * A) / per < 2.8) continue
     // the room's own frame: u along its longest edge, v across it
     let best = 0, ux = 1, uz = 0
     for (let i = 0; i < poly.length; i++) {
