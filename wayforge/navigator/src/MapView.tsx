@@ -257,7 +257,11 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   const glide = useRef({ dirty: false, since: 0, timer: 0, zoomed: false })
   // a camera flight in progress (flyTo, below): its frame request and where it is going
   const flight = useRef<{ raf: number; to: Cam | null }>({ raf: 0, to: null })
-  const stopFlight = () => { if (flight.current.raf) cancelAnimationFrame(flight.current.raf); flight.current.raf = 0; flight.current.to = null }
+  const stopFlight = () => {
+    if (flight.current.raf) cancelAnimationFrame(flight.current.raf)
+    flight.current.raf = 0; flight.current.to = null
+    ref.current?.querySelector('svg[role="img"]')?.classList.remove('flying') // a gesture took over: names and icons come straight back
+  }
   // flyTo is built further down (it needs the projection); this forwards to it, so reset and the effects can use it
   const flyRef = useRef<(f: Cam | ((c: Cam) => Cam), minBump?: number, together?: boolean) => void>(() => {})
   const flyTo = (f: Cam | ((c: Cam) => Cam), minBump = 0, together = false) => flyRef.current(f, minBump, together)
@@ -851,11 +855,14 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     const g = glide.current
     if (g.timer) { clearTimeout(g.timer); g.timer = 0 }
     const bump = Math.max(minBump, Math.min(0.45, (dist / span) * 0.6)) // how far it pulls out on the way
-    const D = Math.min(900, 380 + 300 * Math.min(1, dist / span + zr / 2)) // ms
+    const D = Math.min(1000, 450 + 350 * Math.min(1, dist / span + zr / 2)) // ms
     const t0 = performance.now(), lz0 = Math.log(from.zoom), lz1 = Math.log(to.zoom), zoomIn = lz1 < lz0
-    const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2) // ease in-out
+    const ease = (x: number) => x * x * x * (x * (6 * x - 15) + 10) // smootherstep: starts and stops gently
     flight.current.to = to
     g.dirty = true; g.zoomed = true
+    // Names and icons fade out for the flight and back in where it lands: they are part of the picture being moved,
+    // so they grew and shrank with it and then jumped to their new places - most of what looked wonky.
+    svgRef.current?.classList.add('flying')
     const step = (now: number) => {
       // (a frame's timestamp is when the frame began, which can be just before the flight started: never below 0, or
       // the first frame eased backwards - a jump the wrong way)
@@ -863,7 +870,8 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
       // Going in, it travels first and closes in after; going out, it pulls back first and travels after. Doing both
       // at once made a far building slide across the screen faster than you could follow (half the view per frame).
       // (a zoom about a point - the buttons, double-click - moves and scales together, so that point stays put)
-      const kp = together ? k : ease(zoomIn ? Math.min(1, e / 0.75) : Math.max(0, (e - 0.25) / 0.75)), kz = together ? k : ease(zoomIn ? Math.max(0, (e - 0.25) / 0.75) : Math.min(1, e / 0.75))
+      // (the two overlap most of the way, so it reads as one move rather than a slide and then a zoom)
+      const kp = together ? k : ease(zoomIn ? Math.min(1, e / 0.85) : Math.max(0, (e - 0.15) / 0.85)), kz = together ? k : ease(zoomIn ? Math.max(0, (e - 0.15) / 0.85) : Math.min(1, e / 0.85))
       const zoom = Math.exp(lz0 + (lz1 - lz0) * kz) * (1 + bump * Math.sin(Math.PI * k))
       liveCam.current = { yaw: to.yaw, zoom, t: [from.t[0] + (to.t[0] - from.t[0]) * kp, 0, from.t[2] + (to.t[2] - from.t[2]) * kp] }
       applyGlide()
@@ -872,6 +880,8 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
       g.dirty = false; g.since = 0; g.zoomed = false
       liveCam.current = to
       setCamState(to)
+      // back in once the map has been redrawn and the names placed (they are chosen a moment after the camera settles)
+      window.setTimeout(() => { if (!flight.current.to) svgRef.current?.classList.remove('flying') }, 90)
     }
     flight.current.raf = requestAnimationFrame(step)
   }

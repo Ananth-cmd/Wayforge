@@ -17,6 +17,9 @@ const API_URL =
 async function chooseBuilding(): Promise<string> {
   const fromUrl = new URLSearchParams(window.location.search).get("b");
   if (fromUrl) return fromUrl;
+  return latestPublished();
+}
+async function latestPublished(): Promise<string> {
   const response = await fetch(`${API_URL}/api/published`);
   if (!response.ok) throw new Error(`Failed to list buildings (HTTP ${response.status})`);
   const list = await response.json() as { id: string; publishedAt?: string }[];
@@ -32,9 +35,25 @@ export async function loadBuilding(
 ): Promise<Building> {
   const id = wanted ?? await chooseBuilding();
 
-  const response = await fetch(
+  let response = await fetch(
     `${API_URL}/api/navigator/${encodeURIComponent(id)}/building`
   );
+
+  // A link to a building that is no longer published (republished under a new id, or removed in the Studio - an old
+  // "Open in Navigator" link, a bookmark, a tab left open) opens the latest published building instead of an error.
+  // The stale ?b= comes off the address, so a reload or a shared link does not hit it again.
+  if (response.status === 404 && !wanted) {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("b")) {
+      const latest = await latestPublished();
+      if (latest !== id) {
+        params.delete("b");
+        const q = params.toString();
+        history.replaceState(history.state, "", `${window.location.pathname}${q ? `?${q}` : ""}${window.location.hash}`);
+        response = await fetch(`${API_URL}/api/navigator/${encodeURIComponent(latest)}/building`);
+      }
+    }
+  }
 
   if (!response.ok) {
     throw new Error(

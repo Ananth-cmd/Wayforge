@@ -1012,3 +1012,7 @@ html, body { overflow-x: hidden; }
 .sx-pill { min-width: 44px; height: 30px; padding: 0 10px; border-radius: 15px; font-size: 12px; }
 .sx-banner b { font-size: 18px; }
 @media (max-width: 360px) { .sx .r3d-seg button { padding: 0 8px; font-size: 11.5px; } .sx-banner b { font-size: 17px; } }
+
+/* map flights (MapView flyTo): names, icons and signs fade out while the map flies and back in where it lands */
+.mapview > svg[role="img"] :is(.m-label, .m-block, .m-icon, .m-lm, .m-vt, .m-hi, .m-entrance) { transition: opacity 0.22s ease-out; }
+.mapview > svg.flying :is(.m-label, .m-block, .m-icon, .m-lm, .m-vt, .m-hi, .m-entrance) { opacity: 0; transition-duration: 0.12s; }
