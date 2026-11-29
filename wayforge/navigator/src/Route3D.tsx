@@ -57,7 +57,7 @@ import { treesOf } from './surroundings'
 import { wallFacades } from './facades'
 import { blockOf } from './massing'
 import { furnish } from './interiors'
-import type { FurnKind } from './interiors'
+import type { FurnKind, Furniture } from './interiors'
 
 type Props = {
   building: Building
@@ -286,7 +286,8 @@ function floorMesh(b: Building, li: number, keep?: Keep): FloorMesh {
 
 // Furniture for one floor (the same layouts as the 2D map, from interiors.ts), as one mesh of upright prisms at real
 // heights: desks, chairs, benches, shelves, tables, plants, boards, sofas, cubicle walls, basins and counters.
-// Cached per building and floor like floorMesh; with keep, only that part of the floor (not cached).
+// The layout is worked out once per floor and cached; the mesh is built only for the part of the floor kept (the
+// rooms near the route), so a walk-through draws the furniture you pass, not every desk on a campus-wide level.
 const FURN3D: Record<FurnKind, { y0: number; y1: number; side: number; top: number }> = {
   desk: { y0: 0, y1: 0.75, side: 0xc9a979, top: 0xe8d6b2 }, chair: { y0: 0, y1: 0.46, side: 0x6f8aa3, top: 0x8fa8bf },
   bench: { y0: 0, y1: 0.9, side: 0xb9c6d0, top: 0xe8edf1 }, shelf: { y0: 0, y1: 1.8, side: 0x9b764f, top: 0xb48c62 },
@@ -295,11 +296,13 @@ const FURN3D: Record<FurnKind, { y0: number; y1: number; side: number; top: numb
   stall: { y0: 0.15, y1: 1.9, side: 0x9fb4b0, top: 0xb7c8c4 }, sink: { y0: 0.8, y1: 0.92, side: 0xd8e4e2, top: 0xffffff },
   counter: { y0: 0, y1: 0.9, side: 0xb8a582, top: 0xd9c9aa },
 }
-const furnCache = new WeakMap<Building, Map<number, THREE.BufferGeometry>>()
-function furnitureMesh(b: Building, li: number, keep?: Keep): THREE.BufferGeometry {
+const furnCache = new WeakMap<Building, Map<number, Furniture>>()
+// the furniture layout of one floor: each room's type and name from its place, as the 2D map picks them, so both
+// views draw the same layout
+function floorFurniture(b: Building, li: number): Furniture {
   let m = furnCache.get(b)
   if (!m) { m = new Map(); furnCache.set(b, m) }
-  const hit = keep ? undefined : m.get(li)
+  const hit = m.get(li)
   if (hit) return hit
   const polys = b.levels[li].floors
   const kind: string[] = polys.map(() => 'r-room'), names: string[] = polys.map(() => '')
@@ -310,13 +313,18 @@ function furnitureMesh(b: Building, li: number, keep?: Keep): THREE.BufferGeomet
       if (!pos) continue
       const i = polys.findIndex(f => inPoly(pos[0], pos[1], f))
       if (i < 0) continue
-      if (kind[i] === 'r-room') kind[i] = 'r-' + roomType(p.category ?? '', p.name ?? '') // as the 2D map picks it, so both draw the same layout
+      if (kind[i] === 'r-room') kind[i] = 'r-' + roomType(p.category ?? '', p.name ?? '')
       if (!names[i]) names[i] = p.name ?? ''
     }
   }
+  const out: Furniture = polys.length > 1 ? furnish(polys, kind, names) : new Map()
+  m.set(li, out)
+  return out
+}
+function furnitureMesh(b: Building, li: number, keep?: Keep): THREE.BufferGeometry {
   const pos: number[] = [], nor: number[] = [], col: number[] = []
   const tone = new Map<number, THREE.Color>(), c = (hex: number) => { let t = tone.get(hex); if (!t) { t = new THREE.Color(hex); tone.set(hex, t) } return t }
-  if (polys.length > 1) for (const [k, list] of furnish(polys, kind, names)) {
+  for (const [k, list] of floorFurniture(b, li)) {
     const h = FURN3D[k], side = c(h.side), top = c(h.top)
     for (const s of list) {
       let cx = 0, cz = 0; for (const q of s) { cx += q[0]; cz += q[1] }
@@ -337,7 +345,6 @@ function furnitureMesh(b: Building, li: number, keep?: Keep): THREE.BufferGeomet
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
   g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3))
   g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
-  if (!keep) m.set(li, g)
   return g
 }
 
@@ -494,6 +501,18 @@ export default function Route3D({ building, legs, stage, start, dest, names, cap
       for (let i = 1; i < ps.length; i++) arr.push([ps[i - 1], ps[i]])
       walkSegs.set(l.level, arr)
     }
+    // Furniture is drawn only in the rooms near the route (within FURN_NEAR of the walked line or a lift / stair
+    // point): that is all a walk-through passes, and drawing every desk on a campus-wide level was most of its cost.
+    const FURN_NEAR = 22
+    const nearRoute = (li: number): Keep => {
+      const pts: Vec2[] = []
+      for (const [a, c] of walkSegs.get(li) ?? []) {
+        const n = Math.max(1, Math.ceil(Math.hypot(c[0] - a[0], c[1] - a[1]) / 4))
+        for (let i = 0; i <= n; i++) pts.push([a[0] + ((c[0] - a[0]) * i) / n, a[1] + ((c[1] - a[1]) * i) / n])
+      }
+      for (const l of use) for (const id of l.nodes) { const n = node.get(id); if (n && n.level === li) pts.push(n.pos) }
+      return (x, z) => pts.some(q => (q[0] - x) ** 2 + (q[1] - z) ** 2 < FURN_NEAR * FURN_NEAR)
+    }
     const topSolid = Math.max(...[...shown].filter(([, v]) => v).map(([k]) => k))
     const above: THREE.Object3D[] = [] // floors above the route: hidden in Follow (they would block the view from behind you)
     const detail: THREE.Object3D[] = [] // see-through floors next to this stage, with their inside walls: Eye level / Follow only
@@ -508,7 +527,7 @@ export default function Route3D({ building, legs, stage, start, dest, names, cap
       const lf = new THREE.Mesh(geo(doorLeaves(building, li, walkSegs.get(li) ?? [])), doorMat); lf.position.y = y; scene.add(lf)
       if (li > topSolid) above.push(lf)
       const gl = new THREE.Mesh(g.glass, glassMat); gl.position.y = y; gl.renderOrder = 2; scene.add(gl)
-      const fu = new THREE.Mesh(furnitureMesh(building, li), furnMat); fu.position.y = y; scene.add(fu)
+      const fu = new THREE.Mesh(geo(furnitureMesh(building, li, nearRoute(li))), furnMat); fu.position.y = y; scene.add(fu)
       if (li > topSolid) above.push(d, gl, fu)
       fullSolid.push(f, w, d, lf, gl, fu)
     }
@@ -549,12 +568,12 @@ export default function Route3D({ building, legs, stage, start, dest, names, cap
         const y = elev(li)
         if (shown.get(li)) {
           // a route floor: solid in the blocks the route uses, see-through everywhere else on that level
-          const keep = routeKeep(li), rest: Keep = (x, z) => !keep(x, z)
+          const keep = routeKeep(li), rest: Keep = (x, z) => !keep(x, z), near = nearRoute(li)
           const g = floorMesh(building, li, keep)
           for (const k of Object.values(g)) geo(k)
           const parts = [new THREE.Mesh(g.floor, solidFloor), new THREE.Mesh(g.walls, solidWall), new THREE.Mesh(g.doors, doorMat),
             new THREE.Mesh(geo(doorLeaves(building, li, walkSegs.get(li) ?? [], keep)), doorMat), new THREE.Mesh(g.glass, glassMat),
-            new THREE.Mesh(geo(furnitureMesh(building, li, keep)), furnMat)]
+            new THREE.Mesh(geo(furnitureMesh(building, li, (x, z) => keep(x, z) && near(x, z))), furnMat)]
           parts[4].renderOrder = 2
           const f = new THREE.Mesh(geo(floorMesh(building, li, rest).floor), slab)
           const w = new THREE.Mesh(geo(shellMesh(building, li, rest)), skin); w.scale.y = span(li)
