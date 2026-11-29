@@ -52,6 +52,7 @@ import { drawnRoute } from './routeline'
 import { treesOf } from './surroundings'
 import { facadeOf, wallFacades } from './facades'
 import FacadePatterns from './facadePatterns'
+import { furnish, FURN_H } from './interiors'
 import type { default as Campus3DComponent } from './Campus3D'
 // three.js is loaded with the campus view; if loading fails, the SVG campus drawing is used
 const Campus3D = lazy(() => import('./Campus3D').catch(() => ({ default: Campus3DUnavailable })))
@@ -62,6 +63,7 @@ const WALL_H = 1.2 // low walls: reads like a floor plan, and nearer walls hide 
 const SLAB_T = 0.45
 const ROOM_LABELS_FROM = 4.5 // px per metre at which room names start to show
 const MASS_ZOOM = 0.5 // zoomed out at least this far (1 = whole floor): the campus shows as 3D buildings
+const FURN_FROM = 8 // px per metre at which furniture shows
 const ICONS_FROM = 4.2 // px per metre at which toilet / lift / stairs / food icons show
 // Empty defaults for the optional route props, shared between renders so the route and wall memos keep the same
 // inputs while the camera moves.
@@ -239,7 +241,23 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     const t: V3 = [c[0] - r0[0] * ox * k + (f0[0] * oy * k) / sp, 0, c[2] - r0[2] * ox * k + (f0[2] * oy * k) / sp]
     return { t, zoom, yaw: defYaw }
   }
-  const [cam, setCam] = useState<{ t: V3; zoom: number; yaw: number }>(framed)
+  type Cam = { t: V3; zoom: number; yaw: number }
+  const [cam, setCamState] = useState<Cam>(framed)
+  // Zooming and panning glide. A wheel step or a drag does not re-render the map: it moves the camera held in
+  // liveCam and slides / scales the picture already drawn (a CSS transform on the SVG and on the 3D campus canvas,
+  // done by the GPU). The map is redrawn at the new camera once the gesture pauses (or every 0.6 s during a long
+  // one). Re-rendering every element of a big floor on every wheel step was what made zooming into a floor lag;
+  // it also means crossing between the 3D campus and a floor plan costs one redraw, not one per step.
+  const liveCam = useRef<Cam>(cam)
+  const glide = useRef({ dirty: false, since: 0, timer: 0 })
+  // every other camera change (rotation, reset, a new level, a tapped block) starts from where the glide got to
+  const setCam = (f: Cam | ((c: Cam) => Cam)) => {
+    const g = glide.current
+    if (g.timer) { clearTimeout(g.timer); g.timer = 0 }
+    const wasDirty = g.dirty
+    g.dirty = false; g.since = 0
+    setCamState(c => { const base = wasDirty ? liveCam.current : c; return typeof f === 'function' ? f(base) : f })
+  }
   const { t: target, zoom, yaw } = cam
   const { right, fwdH, fwd, up } = basis(yaw)
 
@@ -521,6 +539,7 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     const box = polys.map(f => { let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity; for (const [x, z] of f) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z) } return [x0, x1, z0, z1] })
     const which = (x: number, z: number) => { for (let i = 0; i < polys.length; i++) { const b = box[i]; if (x >= b[0] && x <= b[1] && z >= b[2] && z <= b[3] && inPoly(x, z, polys[i])) return i } return -1 }
     const cls: string[] = polys.map(() => 'r-room')
+    const names: string[] = polys.map(() => '')
     const tint: (string | undefined)[] = polys.map(() => undefined) // per room: link bridge colour, if any
     const icons: { id: string; icon: string }[] = []
     for (const p of building.pois) {
@@ -528,6 +547,7 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
       if (!n || n.level !== floor) continue
       const c = roomClass(p.category ?? '', p.name ?? ''), i = which(n.pos[0], n.pos[1])
       if (i >= 0 && cls[i] === 'r-room') cls[i] = c
+      if (i >= 0 && !names[i]) names[i] = p.name ?? ''
       if (ICON_OF[c]) icons.push({ id: p.node, icon: ICON_OF[c] })
     }
     // Link bridges: the room that contains the bridge's place node takes the bridge colour.
@@ -537,10 +557,37 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
       const i = which(n.pos[0], n.pos[1])
       if (i >= 0) tint[i] = colour
     }
-    return { cls, tint, which, icons }
+    return { cls, names, tint, which, icons }
   }, [building, floor, lvl, node, bridgeTint])
   const roomShapes = useMemo(() => rooms && lvl.floors.map((f, i) => <polygon key={`rm-${i}`} className={`m-room ${rooms.cls[i]}`} style={rooms.tint[i] ? { fill: `color-mix(in srgb, ${rooms.tint[i]} 34%, #fff)` } : undefined} points={f.map(p => pt([p[0], 0.01, p[1]])).join(' ')} />),
     [rooms, lvl, centre, yaw, topDown]) // eslint-disable-line
+  // ---- furniture (interiors.ts): laid out once per floor, projected once per rotation, and drawn as one path per
+  // kind (plus one for the shadows) from only the rooms on screen - so even a floor full of desks is a dozen
+  // elements. Shown once you are zoomed in to rooms, and left out while the map is being turned.
+  const furnWorld = useMemo(() => rooms ? furnish(lvl.floors, rooms.cls, rooms.names) : null, [rooms, lvl])
+  const showFurn = !!furnWorld && !massMode && pxPerM >= FURN_FROM && !turning
+  const furnProj = useMemo(() => {
+    if (!showFurn || !furnWorld) return null
+    const f2 = (p: V3) => { const q = proj(p); return q[0].toFixed(2) + ',' + q[1].toFixed(2) }
+    // per piece: kind, top outline, shadow outline, and its centre on screen (for culling)
+    const out: { kind: string; d: string; sh: string; x: number; y: number }[] = []
+    for (const [kind, list] of furnWorld) {
+      const h = topDown ? 0.03 : FURN_H[kind]
+      for (const s of list) {
+        const c = proj([s[0][0], 0, s[0][1]])
+        out.push({ kind, d: 'M' + s.map(p => f2([p[0], h, p[1]])).join('L') + 'Z', sh: topDown ? '' : 'M' + s.map(p => f2([p[0], 0.02, p[1]])).join('L') + 'Z', x: c[0], y: c[1] })
+      }
+    }
+    return out
+  }, [showFurn, furnWorld, centre, yaw, topDown]) // eslint-disable-line
+  const furnShapes = useMemo(() => {
+    if (!furnProj) return null
+    const x0 = view[0] - vw, x1 = view[0] + vw, y0 = view[1] - vh, y1 = view[1] + vh // the view and half a view round it
+    const d = new Map<string, string>()
+    let sh = ''
+    for (const f of furnProj) if (f.x > x0 && f.x < x1 && f.y > y0 && f.y < y1) { d.set(f.kind, (d.get(f.kind) ?? '') + f.d); sh += f.sh }
+    return <g className="m-furn">{sh && <path className="f-shadow" d={sh} />}{[...d].map(([kind, p]) => <path key={kind} className={`f-${kind}`} d={p} />)}</g>
+  }, [furnProj, view[0], view[1], vw, vh]) // eslint-disable-line
   // ---- 3D campus: blocks far to near, each floor a slab with walls, window bands and a roof ----
   const massShapes = useMemo(() => {
     // Built only while it is drawn: the rendered campus (Campus3D) takes its place once ready.
@@ -663,7 +710,7 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   // so yaw stays a live input and the pass re-runs with it.
   const [settled, setSettled] = useState({ t: cam.t, zoom: cam.zoom })
   useEffect(() => {
-    const id = setTimeout(() => setSettled({ t: cam.t, zoom: cam.zoom }), 120)
+    const id = setTimeout(() => setSettled({ t: cam.t, zoom: cam.zoom }), 40)
     return () => clearTimeout(id)
   }, [cam.t, cam.zoom])
 
@@ -739,9 +786,30 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   // ---- gestures ----
   const svgRef = useRef<SVGSVGElement>(null)
   const sinp = Math.sin(pitch)
-  const live = useRef({ k, sinp, right, fwdH, zoomFit, clampView })
+  const live = useRef({ sinp, right, fwdH, zoomFit, clampView, baseVh, h: size.h, view, k, projAt, centre })
   // eslint-disable-next-line react-hooks/refs -- latest-value ref / one-off sync, intentional
-  live.current = { k, sinp, right, fwdH, zoomFit, clampView }
+  live.current = { sinp, right, fwdH, zoomFit, clampView, baseVh, h: size.h, view, k, projAt, centre }
+  // move the picture last drawn (at cam) onto liveCam
+  const applyGlide = () => {
+    const L = live.current, c = liveCam.current, kl = (L.baseVh * c.zoom) / L.h, v = L.projAt(c.t, L.centre)
+    const tf = `translate(${(L.view[0] - v[0]) / kl}px, ${(L.view[1] - v[1]) / kl}px) scale(${L.k / kl})`
+    const svg = svgRef.current, c3 = ref.current?.querySelector<HTMLElement>('.campus3d')
+    if (svg) { svg.style.transform = tf; svg.style.overflow = 'visible' }
+    if (c3) c3.style.transform = tf
+  }
+  // after each redraw: the picture now matches the camera, so the glide transform comes off (the 3D canvas redraws
+  // on the next frame, so its transform comes off then). A gesture still going on keeps gliding from the new picture.
+  useLayoutEffect(() => {
+    if (glide.current.dirty) { applyGlide(); return }
+    liveCam.current = cam
+    const svg = svgRef.current
+    if (svg) { svg.style.transform = ''; svg.style.overflow = '' }
+  }, [cam])
+  useEffect(() => {
+    if (glide.current.dirty) return
+    const id = requestAnimationFrame(() => { const c3 = ref.current?.querySelector<HTMLElement>('.campus3d'); if (c3 && !glide.current.dirty) c3.style.transform = '' })
+    return () => cancelAnimationFrame(id)
+  }, [cam])
   // Pointer and wheel events arrive faster than the screen redraws - on a 120 Hz phone, twice per frame - and each
   // one used to be its own camera update and its own render. They are now added up and applied once per frame.
   const queue = useRef({ dx: 0, dy: 0, f: 1, px: 0, py: 0, raf: 0 })
@@ -750,24 +818,30 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     const q = queue.current
     const dx = q.dx, dy = q.dy, f = q.f, px = q.px, py = q.py
     q.dx = 0; q.dy = 0; q.f = 1
-    setCam(c => {
-      const { k, sinp, right, fwdH, clampView, zoomFit } = live.current
-      const move = (t: V3, a: number, b: number): V3 => [t[0] + right[0] * a + fwdH[0] * b, 0, t[2] + right[2] * a + fwdH[2] * b]
-      let t = c.t, zoom = c.zoom
-      if (dx || dy) t = move(t, -dx * k, (dy * k) / sinp)
-      if (f !== 1) {
-        const z = Math.min(zoomFit, Math.max(0.02, zoom * f)), r = z / zoom
-        t = move(t, px * k * (1 - r), (py * k * (r - 1)) / sinp)
-        zoom = z
-      }
-      return { yaw: c.yaw, zoom, t: clampView(t, zoom) }
-    })
+    const { sinp, right, fwdH, clampView, zoomFit, baseVh, h } = live.current
+    const c = liveCam.current, k = (baseVh * c.zoom) / h
+    const move = (t: V3, a: number, b: number): V3 => [t[0] + right[0] * a + fwdH[0] * b, 0, t[2] + right[2] * a + fwdH[2] * b]
+    let t = c.t, zoom = c.zoom
+    if (dx || dy) t = move(t, -dx * k, (dy * k) / sinp)
+    if (f !== 1) {
+      const z = Math.min(zoomFit, Math.max(0.02, zoom * f)), r = z / zoom
+      t = move(t, px * k * (1 - r), (py * k * (r - 1)) / sinp)
+      zoom = z
+    }
+    liveCam.current = { yaw: c.yaw, zoom, t: clampView(t, zoom) }
+    const g = glide.current, now = performance.now()
+    g.dirty = true
+    if (!g.since) g.since = now
+    applyGlide()
+    if (g.timer) clearTimeout(g.timer)
+    g.timer = window.setTimeout(() => { g.timer = 0; g.dirty = false; g.since = 0; setCamState(liveCam.current) }, Math.max(0, Math.min(140, 600 - (now - g.since))))
   }
+  useEffect(() => () => clearTimeout(glide.current.timer), [])
   const schedule = () => { if (!queue.current.raf) queue.current.raf = requestAnimationFrame(() => { queue.current.raf = 0; flush() }) }
   const panBy = (dx: number, dy: number) => { queue.current.dx += dx; queue.current.dy += dy; schedule() }
   const zoomAt = (factor: number, px = 0, py = 0) => { queue.current.f *= factor; queue.current.px = px; queue.current.py = py; schedule() }
   const fromCentre = (x: number, y: number) => {
-    const r = svgRef.current!.getBoundingClientRect()
+    const r = (ref.current ?? svgRef.current!).getBoundingClientRect() // the box, not the svg: the svg is moved while gliding
     return [x - r.left - r.width / 2, y - r.top - r.height / 2] as Vec2
   }
   useEffect(() => {
@@ -795,6 +869,8 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     ;(e.currentTarget as Element).setPointerCapture(e.pointerId)
   }
   const onUp = (e: React.PointerEvent) => {
+    // taps are read against what is on screen now
+    const view = projAt(liveCam.current.t, centre), k = (baseVh * liveCam.current.zoom) / size.h
     ptrs.current.delete(e.pointerId); pinch.current = null
     if (ptrs.current.size === 0) setTurning(false)
     const t = tap.current; tap.current = null
@@ -878,6 +954,7 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
         {shorter.map(s => <path key={`sb-${s.name}`} className="m-other-block" d={s.d} fillRule="evenodd" strokeWidth={1.2 * k} />)}
         {under}
         {!massMode && roomShapes}
+        {furnShapes}
         {!massMode && sills}
         {!(massMode && campus3d === 'ready') && massShapes}
         {pinRoom >= 0 ? <polygon className="m-room r-dest" points={lvl.floors[pinRoom].map(p => pt([p[0], 0.02, p[1]])).join(' ')} strokeWidth={2 * k} />
