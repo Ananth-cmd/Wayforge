@@ -448,7 +448,7 @@ html, body { overflow-x: hidden; }
 /* the floor plan underneath is hidden while the campus shows as buildings */
 .mass .m-wall, .mass .m-slab, .mass .m-slab-side, .mass .m-zone, .mass .m-room { display: none; }
 /* ---- rendered campus (Campus3D.tsx): a canvas under the map's SVG, which stays on top for labels and input ---- */
-.campus3d { position: absolute; inset: 0; pointer-events: none; }
+.campus3d { position: absolute; inset: 0; pointer-events: none; will-change: transform; } /* glides on its own layer during a gesture */
 .campus3d canvas { display: block; width: 100%; height: 100%; }
 .mapview > svg { position: relative; }
 /* ---- surroundings: water, green areas, roads, neighbouring buildings, trees, landmark signs ---- */
