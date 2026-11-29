@@ -36,7 +36,8 @@
  *     (ground, water, roads, trees, neighbouring buildings, landmarks); block
  *     and bridge colours; outside walls, windows and doors on the floor plan;
  *     per-block exterior finishes in the 3D campus view; rendered 3D campus
- *     behind the map
+ *     behind the map; furniture paths written only for pieces on screen, map
+ *     box position kept between wheel / pinch events
  *
  * AI declaration: Claude was used as a support tool for writing and debugging code and for the comments.
  *
@@ -44,7 +45,7 @@
  * \copyright 2026 DigiPen Institute of Technology Singapore. All rights reserved.
  */
 
-import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Building, Vec2 } from './types'
 import { buildMassing, massInput } from './massing'
 import type { MassBlock } from './massing'
@@ -373,10 +374,14 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   const k = vh / size.h // metres per screen pixel
   const pxPerM = 1 / k
   const massMode = !!mass && mass.filter(m => m.levels.some(l => l.elev <= 0.01)).length >= 2 && !topDown && zoom >= MASS_ZOOM // a campus (2+ blocks on the ground); one building stays a floor plan
-  // The rendered 3D campus is showing: the floor plan underneath (slabs, walls, windows, rooms, SVG ground) is hidden by
-  // the stylesheet, so it is not built either. Otherwise turning the campus rebuilt and re-set thousands of hidden SVG
-  // shapes on every frame. It is built once, when you zoom in to a floor.
-  const hidePlan = massMode && campus3d === 'ready'
+  // While the rendered 3D campus is showing, the floor plan underneath (slabs, walls, windows, rooms, SVG ground) is
+  // hidden by the stylesheet. It is built in the background once the campus has been still for a moment (planWarm,
+  // below), so zooming in to a floor only has to show it instead of building the whole floor in that one frame. While
+  // the campus is being turned it is not kept up to date (every frame would rebuild thousands of hidden shapes); it is
+  // built again, in the background, once the turning stops.
+  const [turning, setTurning] = useState(false) // the map is being turned
+  const [planWarm, setPlanWarm] = useState(false)
+  const hidePlan = massMode && campus3d === 'ready' && (!planWarm || turning)
   // Toilet / lift / stairs / food markers and entrance diamonds are floor detail. They stay off while the campus is
   // on screen, and only come in once you are zoomed into a floor, so they don't carpet the map before you have even
   // picked a building. Landmarks outside the buildings (MRT, buses, shops) are orientation, so they are not gated.
@@ -435,8 +440,16 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     for (const runs of routeRuns.values()) for (const r of runs) for (let i = 1; i < r.length; i++) segs.push([r[i - 1], r[i]])
     return segs
   }, [routeRuns])
-  const [turning, setTurning] = useState(false)
   const turningRef = useRef(false)
+  // build the hidden floor plan in the background: 0.5 s after the campus last moved, as an interruptible (transition)
+  // render, so a touch that comes in meanwhile is handled first
+  useEffect(() => {
+    if (!massMode || campus3d !== 'ready') return
+    if (turning) { if (planWarm) setPlanWarm(false); return } // eslint-disable-line react-hooks/set-state-in-effect
+    if (planWarm) return
+    const id = window.setTimeout(() => startTransition(() => setPlanWarm(true)), 500)
+    return () => clearTimeout(id)
+  }, [massMode, campus3d, turning, planWarm, cam])
   const walls = useMemo(() => {
     const out: { depth: number; x?: [string, string]; polys: { pts: V3[]; shade: number; cls?: string }[] }[] = []
     if (hidePlan) return out
@@ -618,26 +631,42 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   const [furnWanted, setFurnWanted] = useState(false)
   if (showFurn && !furnWanted) setFurnWanted(true)
   useEffect(() => { setFurnWanted(false) }, [lvl, yaw, topDown]) // eslint-disable-line react-hooks/set-state-in-effect
+  // Per piece: kind, outline, height and its centre on screen (for culling). The path strings of a piece (top
+  // outline and shadow) are made the first time it comes on screen and kept: a level spans the whole campus, and
+  // writing out every piece on it at once stalled the zoom-in to rooms for a few hundred milliseconds.
   const furnProj = useMemo(() => {
     if (!furnWanted || !furnWorld) return null
     const f2 = (p: V3) => { const q = proj(p); return q[0].toFixed(2) + ',' + q[1].toFixed(2) }
-    // per piece: kind, top outline, shadow outline, and its centre on screen (for culling)
-    const out: { kind: string; d: string; sh: string; x: number; y: number }[] = []
+    const pieces: { kind: string; s: Vec2[]; h: number; x: number; y: number }[] = []
     for (const [kind, list] of furnWorld) {
       const h = topDown ? 0.03 : FURN_H[kind]
       for (const s of list) {
         const c = proj([s[0][0], 0, s[0][1]])
-        out.push({ kind, d: 'M' + s.map(p => f2([p[0], h, p[1]])).join('L') + 'Z', sh: topDown ? '' : 'M' + s.map(p => f2([p[0], 0.02, p[1]])).join('L') + 'Z', x: c[0], y: c[1] })
+        pieces.push({ kind, s, h, x: c[0], y: c[1] })
       }
     }
-    return out
+    const made: ([string, string] | undefined)[] = []
+    // top outline and shadow outline of piece i
+    const paths = (i: number) => {
+      let p = made[i]
+      if (!p) {
+        const { s, h } = pieces[i]
+        p = made[i] = ['M' + s.map(q => f2([q[0], h, q[1]])).join('L') + 'Z', topDown ? '' : 'M' + s.map(q => f2([q[0], 0.02, q[1]])).join('L') + 'Z']
+      }
+      return p
+    }
+    return { pieces, paths }
   }, [furnWanted, furnWorld, centre, yaw, topDown]) // eslint-disable-line
   const furnShapes = useMemo(() => {
     if (!furnProj || !showFurn) return null
     const x0 = view[0] - vw, x1 = view[0] + vw, y0 = view[1] - vh, y1 = view[1] + vh // the view and half a view round it
     const d = new Map<string, string>()
     let sh = ''
-    for (const f of furnProj) if (f.x > x0 && f.x < x1 && f.y > y0 && f.y < y1) { d.set(f.kind, (d.get(f.kind) ?? '') + f.d); sh += f.sh }
+    furnProj.pieces.forEach((f, i) => {
+      if (!(f.x > x0 && f.x < x1 && f.y > y0 && f.y < y1)) return
+      const [top, shadow] = furnProj.paths(i)
+      d.set(f.kind, (d.get(f.kind) ?? '') + top); sh += shadow
+    })
     return <g className="m-furn">{sh && <path className="f-shadow" d={sh} />}{[...d].map(([kind, p]) => <path key={kind} className={`f-${kind}`} d={p} />)}</g>
   }, [furnProj, showFurn, view[0], view[1], vw, vh]) // eslint-disable-line
   // ---- 3D campus: blocks far to near, each floor a slab with walls, window bands and a roof ----
@@ -849,7 +878,7 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     const L = live.current, c = liveCam.current, kl = (L.baseVh * c.zoom) / L.h, v = L.projAt(c.t, L.centre)
     const tf = `translate(${(L.view[0] - v[0]) / kl}px, ${(L.view[1] - v[1]) / kl}px) scale(${L.k / kl})`
     const svg = svgRef.current, c3 = ref.current?.querySelector<HTMLElement>('.campus3d')
-    if (svg) { svg.style.transform = tf; svg.style.overflow = 'visible' }
+    if (svg) { svg.style.transform = tf; svg.classList.add('gliding') } // drawn past its edges while moved (index.css)
     if (c3) c3.style.transform = tf
   }
   // ---- camera flights: building, level and room changes, the zoom buttons and reset ease there (zooming out and back
@@ -914,7 +943,7 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     if (glide.current.dirty) { applyGlide(); return }
     liveCam.current = cam
     const svg = svgRef.current
-    if (svg) { svg.style.transform = ''; svg.style.overflow = '' }
+    if (svg) { svg.style.transform = ''; svg.classList.remove('gliding') }
   }, [cam, baseVh, centre, size.w, size.h])
   useEffect(() => {
     if (glide.current.dirty) return
@@ -960,8 +989,12 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   const panBy = (dx: number, dy: number) => { queue.current.dx += dx; queue.current.dy += dy; schedule() }
   const zoomAt = (factor: number, px = 0, py = 0) => { queue.current.f *= factor; queue.current.px = px; queue.current.py = py; schedule() }
   const turnBy = (deg: number) => { if (!turningRef.current) { turningRef.current = true; setTurning(true) } queue.current.turn += deg; schedule() }
+  // Where the map box is on the page, read once and kept until the map is resized. Reading it on every wheel step or
+  // pinch move made the browser restyle the whole drawing each time first (the glide had just changed its transform).
+  const boxAt = useRef<DOMRect | null>(null)
+  useEffect(() => { boxAt.current = null }, [size.w, size.h])
   const fromCentre = (x: number, y: number) => {
-    const r = (ref.current ?? svgRef.current!).getBoundingClientRect() // the box, not the svg: the svg is moved while gliding
+    const r = boxAt.current ??= (ref.current ?? svgRef.current!).getBoundingClientRect() // the box, not the svg: the svg is moved while gliding
     return [x - r.left - r.width / 2, y - r.top - r.height / 2] as Vec2
   }
   useEffect(() => {
@@ -1079,7 +1112,7 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
         </defs>
         {!(massMode && campus3d === 'ready') && ground}
         {shorter.map(s => <path key={`sb-${s.name}`} className="m-other-block" d={s.d} fillRule="evenodd" strokeWidth={1.2 * k} />)}
-        {under}
+        <g className="m-plan">{under}</g>
         {!massMode && roomShapes}
         {furnShapes}
         {!massMode && sills}
@@ -1089,8 +1122,7 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
         {vts.map(v => { const ri = rooms ? rooms.which(node.get(v.node)!.pos[0], node.get(v.node)!.pos[1]) : -1
           return ri >= 0 ? <polygon key={`vr-${v.node}`} className={`m-vt-room ${v.kind}${v.active ? ' on' : ''}`} points={lvl.floors[ri].map(p => pt([p[0], 0.03, p[1]])).join(' ')} strokeWidth={2.5 * k} />
             : <g key={`vr-${v.node}`}>{zone(v.node, 2.4, `m-vt-room ${v.kind}${v.active ? ' on' : ''}`)}</g> })}
-        {wallShapes}
-        {glass}
+        <g className="m-plan">{wallShapes}{glass}</g>
         {done.map((ids, i) => onFloor(ids).map((r, j) => <polyline key={`d-${i}-${j}`} className="m-done" points={r} strokeWidth={6 * k} />))}
         {lines.map((ids, i) => onFloor(ids).map((r, j) => <g key={`r-${i}-${j}`}>
           <polyline className="m-route-casing" points={r} strokeWidth={9 * k} />

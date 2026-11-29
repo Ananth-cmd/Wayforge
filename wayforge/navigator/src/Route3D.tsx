@@ -40,6 +40,8 @@
  *   - Window glass, door frames, heads and leaves
  *   - Surroundings under the floors (ground, water, roads, buildings, trees, landmarks)
  *   - Screen-space declutter of room and landmark names
+ *   - Build cost of the route view: walking-view floors built on first use, plain slabs for the see-through
+ *     building, grid lookup for distance to the route
  *
  * AI declaration: Claude was used as a support tool for writing and debugging code and for the comments.
  *
@@ -193,6 +195,27 @@ function boxes() {
 // Which part of a floor to build: true for a point (level x / z, metres) that belongs to it. Undefined = all of it.
 type Keep = (x: number, z: number) => boolean
 const mid = (a: Vec2, c: Vec2): [number, number] => [(a[0] + c[0]) / 2, (a[1] + c[1]) / 2]
+// True for a point within r of any of pts. The points are binned in a grid of r-sized cells, so each test looks at
+// the 3 x 3 cells round the point instead of every point along the route (it is asked once per furniture piece,
+// wall, window and door on a campus-wide level).
+function nearPoints(pts: Vec2[], r: number): Keep {
+  const cell = (cx: number, cz: number) => (cx + 32768) * 65536 + (cz + 32768) // one number per cell
+  const grid = new Map<number, Vec2[]>()
+  for (const q of pts) {
+    const k = cell(Math.floor(q[0] / r), Math.floor(q[1] / r))
+    const list = grid.get(k)
+    if (list) list.push(q); else grid.set(k, [q])
+  }
+  const r2 = r * r
+  return (x, z) => {
+    const cx = Math.floor(x / r), cz = Math.floor(z / r)
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+      const list = grid.get(cell(cx + i, cz + j))
+      if (list) for (const q of list) if ((q[0] - x) ** 2 + (q[1] - z) ** 2 < r2) return true
+    }
+    return false
+  }
+}
 
 // The block (E1, W3, BR1...) of a point on one floor: the block of the nearest place within BLOCK_REACH, from the
 // place's code or id as in facades.ts. Undefined away from every place (outdoor paths, some large rooms).
@@ -225,13 +248,13 @@ function blockFinder(b: Building, li: number) {
   return find
 }
 
-// One floor as four geometries (coloured room floors, walls, window glass, doors), cached per building and floor.
-// With keep, only that part of the floor (not cached: it depends on the route).
-type FloorMesh = { floor: THREE.BufferGeometry; walls: THREE.BufferGeometry; glass: THREE.BufferGeometry; doors: THREE.BufferGeometry }
-const floorCache = new WeakMap<Building, Map<number, FloorMesh>>()
-function floorMesh(b: Building, li: number, keep?: Keep): FloorMesh {
-  let m = floorCache.get(b)
-  if (!m) { m = new Map(); floorCache.set(b, m) }
+// The room floors of one floor, coloured by room type, cached per building and floor; with keep, only that part
+// (not cached). Part of floorMesh, and used on its own for the faint slabs of the see-through building, which need
+// no walls, glass or doors.
+const slabCache = new WeakMap<Building, Map<number, THREE.BufferGeometry>>()
+function floorSlab(b: Building, li: number, keep?: Keep): THREE.BufferGeometry {
+  let m = slabCache.get(b)
+  if (!m) { m = new Map(); slabCache.set(b, m) }
   const hit = keep ? undefined : m.get(li)
   if (hit) return hit
   const lvl = b.levels[li]
@@ -269,6 +292,20 @@ function floorMesh(b: Building, li: number, keep?: Keep): FloorMesh {
   floor.setAttribute('color', new THREE.Float32BufferAttribute(fc, 3))
   floor.setAttribute('uv', new THREE.Float32BufferAttribute(fu, 2))
   floor.computeVertexNormals()
+  if (!keep) m.set(li, floor)
+  return floor
+}
+
+// One floor as four geometries (coloured room floors, walls, window glass, doors), cached per building and floor.
+// With keep, only that part of the floor (not cached: it depends on the route).
+type FloorMesh = { floor: THREE.BufferGeometry; walls: THREE.BufferGeometry; glass: THREE.BufferGeometry; doors: THREE.BufferGeometry }
+const floorCache = new WeakMap<Building, Map<number, FloorMesh>>()
+function floorMesh(b: Building, li: number, keep?: Keep): FloorMesh {
+  let m = floorCache.get(b)
+  if (!m) { m = new Map(); floorCache.set(b, m) }
+  const hit = keep ? undefined : m.get(li)
+  if (hit) return hit
+  const lvl = b.levels[li], floor = floorSlab(b, li, keep)
   // walls as boxes (sides light, tops darker so the plan reads from above)
   const W = boxes(), G = boxes(), D = boxes()
   const side = new THREE.Color(0xf4f1ea), top = new THREE.Color(0x8aa39a), sideOut = new THREE.Color(0xc48f70), topOut = new THREE.Color(0x8d5e46)
@@ -666,28 +703,35 @@ export default function Route3D({ building, legs, stage, start, dest, names, cap
         for (let i = 0; i <= n; i++) pts.push([a[0] + ((c[0] - a[0]) * i) / n, a[1] + ((c[1] - a[1]) * i) / n])
       }
       for (const l of use) for (const id of l.nodes) { const n = node.get(id); if (n && n.level === li) pts.push(n.pos) }
-      return (x, z) => pts.some(q => (q[0] - x) ** 2 + (q[1] - z) ** 2 < FURN_NEAR * FURN_NEAR)
+      return nearPoints(pts, FURN_NEAR)
     }
     const topSolid = Math.max(...[...shown].filter(([, v]) => v).map(([k]) => k))
     const above: THREE.Object3D[] = [] // floors above the route: hidden in Follow (they would block the view from behind you)
     const detail: THREE.Object3D[] = [] // see-through floors next to this stage, with their inside walls: Eye level / Follow only
     const fullSolid: THREE.Object3D[] = [] // route floors across the whole level: Eye level / Follow only (the overview shows only the blocks used)
-    for (const [li, solid] of shown) {
-      const g = floorMesh(building, li), y = elev(li)
-      const f = new THREE.Mesh(g.floor, solid ? solidFloor : ghostFloor); f.position.y = y; scene.add(f)
-      const w = new THREE.Mesh(g.walls, solid ? solidWall : ghostWall); w.position.y = y; scene.add(w)
-      if (li > topSolid) above.push(f, w)
-      if (!solid) { detail.push(f, w); continue } // ghost levels show the floor and the walls only
-      const d = new THREE.Mesh(g.doors, doorMat); d.position.y = y; scene.add(d)
-      const lf = new THREE.Mesh(geo(doorLeaves(building, li, walkSegs.get(li) ?? [])), doorMat); lf.position.y = y; scene.add(lf)
-      if (li > topSolid) above.push(lf)
-      const gl = new THREE.Mesh(g.glass, glassMat); gl.position.y = y; gl.renderOrder = 2; scene.add(gl)
-      const fu = new THREE.Mesh(geo(furnitureMesh(building, li, nearRoute(li))), furnMat); fu.position.y = y; scene.add(fu)
-      const vg = stairsAndLifts(building, li)
-      const sl = new THREE.Mesh(vg.stairs, doorMat); sl.position.y = y; scene.add(sl)
-      const lt = new THREE.Mesh(vg.lifts, liftMat); lt.position.y = y; lt.renderOrder = 2; scene.add(lt)
-      if (li > topSolid) above.push(d, gl, fu, sl, lt)
-      fullSolid.push(f, w, d, lf, gl, fu, sl, lt)
+    // The walking views' floors (the whole route floors and the see-through floors next to them) are hidden in the
+    // overview, so they are built the first time Eye level or Follow is shown, as the shell below is for the overview.
+    let stagesBuilt = false
+    const buildStages = () => {
+      if (stagesBuilt) return
+      stagesBuilt = true
+      for (const [li, solid] of shown) {
+        const g = floorMesh(building, li), y = elev(li)
+        const f = new THREE.Mesh(g.floor, solid ? solidFloor : ghostFloor); f.position.y = y; scene.add(f)
+        const w = new THREE.Mesh(g.walls, solid ? solidWall : ghostWall); w.position.y = y; scene.add(w)
+        if (li > topSolid) above.push(f, w)
+        if (!solid) { detail.push(f, w); continue } // ghost levels show the floor and the walls only
+        const d = new THREE.Mesh(g.doors, doorMat); d.position.y = y; scene.add(d)
+        const lf = new THREE.Mesh(geo(doorLeaves(building, li, walkSegs.get(li) ?? [])), doorMat); lf.position.y = y; scene.add(lf)
+        if (li > topSolid) above.push(lf)
+        const gl = new THREE.Mesh(g.glass, glassMat); gl.position.y = y; gl.renderOrder = 2; scene.add(gl)
+        const fu = new THREE.Mesh(geo(furnitureMesh(building, li, nearRoute(li))), furnMat); fu.position.y = y; scene.add(fu)
+        const vg = stairsAndLifts(building, li)
+        const sl = new THREE.Mesh(vg.stairs, doorMat); sl.position.y = y; scene.add(sl)
+        const lt = new THREE.Mesh(vg.lifts, liftMat); lt.position.y = y; lt.renderOrder = 2; scene.add(lt)
+        if (li > topSolid) above.push(d, gl, fu, sl, lt)
+        fullSolid.push(f, w, d, lf, gl, fu, sl, lt)
+      }
     }
 
     // The part of a route floor the overview shows solid. A level spans the whole campus, so only the blocks the
@@ -703,7 +747,7 @@ export default function Route3D({ building, legs, stage, start, dest, names, cap
       for (const l of use) for (const id of l.nodes) { const n = node.get(id); if (n && n.level === li) pts.push(n.pos) }
       const blocks = new Set<string>()
       for (const q of pts) { const bl = find(q[0], q[1]); if (bl) blocks.add(bl) }
-      const near = (x: number, z: number) => pts.some(q => (q[0] - x) ** 2 + (q[1] - z) ** 2 < ROUTE_NEAR * ROUTE_NEAR)
+      const near = nearPoints(pts, ROUTE_NEAR)
       return (x, z) => { const bl = find(x, z); return bl ? blocks.has(bl) : near(x, z) }
     }
     // height of the see-through outside walls of a floor: up to the next floor, including any opening above it, so
@@ -732,16 +776,16 @@ export default function Route3D({ building, legs, stage, start, dest, names, cap
           const vk = stairsAndLifts(building, li, keep)
           const parts = [new THREE.Mesh(g.floor, solidFloor), new THREE.Mesh(g.walls, solidWall), new THREE.Mesh(g.doors, doorMat),
             new THREE.Mesh(geo(doorLeaves(building, li, walkSegs.get(li) ?? [], keep)), doorMat), new THREE.Mesh(g.glass, glassMat),
-            new THREE.Mesh(geo(furnitureMesh(building, li, (x, z) => keep(x, z) && near(x, z))), furnMat),
+            new THREE.Mesh(geo(furnitureMesh(building, li, (x, z) => near(x, z) && keep(x, z))), furnMat), // near first: it rules out most pieces cheaply
             new THREE.Mesh(geo(vk.stairs), doorMat), new THREE.Mesh(geo(vk.lifts), liftMat)]
           parts[4].renderOrder = parts[7].renderOrder = 2 // glass and lift shafts: see-through, drawn last
-          const f = new THREE.Mesh(geo(floorMesh(building, li, rest).floor), slab)
+          const f = new THREE.Mesh(geo(floorSlab(building, li, rest)), slab)
           const w = new THREE.Mesh(geo(shellMesh(building, li, rest)), skin); w.scale.y = span(li)
           f.renderOrder = w.renderOrder = 1
           for (const o of [...parts, f, w]) { o.position.y = y; scene.add(o); shell.push(o) }
           continue
         }
-        const f = new THREE.Mesh(floorMesh(building, li).floor, li > topSolid ? slabAbove : slab); f.position.y = y
+        const f = new THREE.Mesh(floorSlab(building, li), li > topSolid ? slabAbove : slab); f.position.y = y
         const w = new THREE.Mesh(shellMesh(building, li), li > topSolid ? skinAbove : skin); w.position.y = y; w.scale.y = span(li)
         f.renderOrder = w.renderOrder = 1
         scene.add(f, w); shell.push(f, w)
@@ -982,7 +1026,7 @@ export default function Route3D({ building, legs, stage, start, dest, names, cap
       you.visible = v !== 'eye' // at eye level you are the camera
       for (const o of above) o.visible = v !== 'follow' // the floor above would block the view from behind you
       // Overview: the see-through building replaces the ghost floors next to the stage; walking views go back to those
-      if (v === 'orbit') buildShell()
+      if (v === 'orbit') buildShell(); else buildStages()
       for (const o of shell) o.visible = v === 'orbit'
       for (const o of fullSolid) o.visible = v !== 'orbit'
       for (const o of detail) o.visible = v === 'eye' || (v === 'follow' && !above.includes(o))
