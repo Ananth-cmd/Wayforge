@@ -299,9 +299,11 @@ const FURN3D: Record<FurnKind, { y0: number; y1: number; side: number; top: numb
 const furnCache = new WeakMap<Building, Map<number, Furniture>>()
 // the furniture layout of one floor: each room's type and name from its place, as the 2D map picks them, so both
 // views draw the same layout
-function floorFurniture(b: Building, li: number): Furniture {
-  let m = furnCache.get(b)
-  if (!m) { m = new Map(); furnCache.set(b, m) }
+// each room's type ('r-stair', 'r-lab'...) and name on one floor, from its place, as the 2D map picks them
+const kindCache = new WeakMap<Building, Map<number, { kind: string[]; names: string[] }>>()
+function roomKinds(b: Building, li: number) {
+  let m = kindCache.get(b)
+  if (!m) { m = new Map(); kindCache.set(b, m) }
   const hit = m.get(li)
   if (hit) return hit
   const polys = b.levels[li].floors
@@ -317,9 +319,96 @@ function floorFurniture(b: Building, li: number): Furniture {
       if (!names[i]) names[i] = p.name ?? ''
     }
   }
+  const out = { kind, names }
+  m.set(li, out)
+  return out
+}
+function floorFurniture(b: Building, li: number): Furniture {
+  let m = furnCache.get(b)
+  if (!m) { m = new Map(); furnCache.set(b, m) }
+  const hit = m.get(li)
+  if (hit) return hit
+  const polys = b.levels[li].floors, { kind, names } = roomKinds(b, li)
   const out: Furniture = polys.length > 1 ? furnish(polys, kind, names) : new Map()
   m.set(li, out)
   return out
+}
+
+// Stairs and lifts as 3D models in their rooms. A stair room gets a dog-leg stair up to the next floor (two flights
+// side by side with a half landing at the far end; a straight flight when the room is too narrow); the top floor's
+// stair rooms have none, as nothing goes up from them. A lift room gets its shaft, one storey high, with a pair of
+// sliding doors on the side facing the room's doorway. Built in the room's own frame (along its longest wall), so
+// rooms in angled blocks work too. Cached per building and floor like floorMesh; with keep, only that part.
+const vertCache = new WeakMap<Building, Map<number, THREE.BufferGeometry>>()
+function stairsAndLifts(b: Building, li: number, keep?: Keep): THREE.BufferGeometry {
+  let m = vertCache.get(b)
+  if (!m) { m = new Map(); vertCache.set(b, m) }
+  const hit = keep ? undefined : m.get(li)
+  if (hit) return hit
+  const lvl = b.levels[li], polys = lvl.floors, { kind } = roomKinds(b, li), next = b.levels[li + 1]
+  const rise = next ? Math.min(8, Math.max(2.4, next.elevation - lvl.elevation)) : 0
+  const B = boxes()
+  const treadTop = new THREE.Color(0xe9d7b3), treadSide = new THREE.Color(0xbf9f6e), landing = new THREE.Color(0xddc9a2)
+  const rail = new THREE.Color(0x7b8a90), shaft = new THREE.Color(0xc3ccd4), shaftTop = new THREE.Color(0x8d99a5), door = new THREE.Color(0x8a98a6)
+  const doorMids = (lvl.doors ?? []).map(d => mid(d.a, d.b))
+  polys.forEach((f, i) => {
+    const k = kind[i]
+    if ((k !== 'r-stair' && k !== 'r-lift') || f.length < 3) return
+    let cx = 0, cz = 0; for (const q of f) { cx += q[0]; cz += q[1] } cx /= f.length; cz /= f.length
+    if (keep && !keep(cx, cz)) return
+    // the room's frame: u along its longest edge, v across it; a, c are distances along u, v from the corner
+    let best = 0, ux = 1, uz = 0
+    for (let j = 0; j < f.length; j++) { const p = f[j], q = f[(j + 1) % f.length], d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d > best) { best = d; ux = (q[0] - p[0]) / d; uz = (q[1] - p[1]) / d } }
+    const vx = -uz, vz = ux
+    let a0 = Infinity, a1 = -Infinity, c0 = Infinity, c1 = -Infinity
+    for (const [x, z] of f) { const a = x * ux + z * uz, c = x * vx + z * vz; a0 = Math.min(a0, a); a1 = Math.max(a1, a); c0 = Math.min(c0, c); c1 = Math.max(c1, c) }
+    const L = a1 - a0, W = c1 - c0
+    if (L < 1.2 || W < 1) return
+    const ox = ux * a0 + vx * c0, oz = uz * a0 + vz * c0
+    const P = (a: number, c: number): [number, number] => [ox + ux * a + vx * c, -(oz + uz * a + vz * c)] // scene x / z
+    // a box from (a1, c) to (a2, c) of half width hw, between heights y0 and y1
+    const bar = (aa: number, ab: number, c: number, hw: number, y0: number, y1: number, side: THREE.Color, top: THREE.Color) => { const p = P(aa, c), q = P(ab, c); B.add(p[0], p[1], q[0], q[1], hw, y0, y1, side, top) }
+    if (k === 'r-stair') {
+      if (!rise) return
+      const edge = 0.15
+      if (W >= 2.2 && L >= 3) {
+        // dog-leg: up along one side, half landing at the far end, back along the other side
+        const fw = (W - 2 * edge - 0.1) / 2, start = Math.min(1, L * 0.2), land = Math.min(1.4, Math.max(1, fw)), end = L - edge - land
+        const half = rise / 2, n = Math.max(4, Math.ceil(half / 0.17)), run = (end - start) / n
+        const cA = edge + fw / 2, cB = W - edge - fw / 2
+        for (let s = 0; s < n; s++) {
+          const y = (half * (s + 1)) / n
+          bar(start + s * run, start + (s + 1) * run, cA, fw / 2, 0, y, treadSide, treadTop) // first flight, going away
+          bar(end - (s + 1) * run, end - s * run, cB, fw / 2, half, half + y, treadSide, treadTop) // second, coming back
+        }
+        bar(end, L - edge, W / 2, W / 2 - edge, half - 0.15, half, treadSide, landing) // half landing
+        bar(start, end, W / 2, 0.05, 0, half + 1, rail, rail) // the wall between the flights
+      } else {
+        const fw = Math.min(1.4, W - 2 * edge), start = Math.min(0.6, L * 0.1), end = L - Math.min(0.6, L * 0.1)
+        const n = Math.max(4, Math.ceil(rise / 0.17)), run = (end - start) / n
+        for (let s = 0; s < n; s++) bar(start + s * run, start + (s + 1) * run, W / 2, fw / 2, 0, (rise * (s + 1)) / n, treadSide, treadTop)
+      }
+    } else {
+      // lift shaft filling the room (a little in from its walls), doors on the face towards the nearest doorway
+      const inset = 0.2
+      bar(inset, L - inset, W / 2, W / 2 - inset, 0, WALL_H, shaft, shaftTop)
+      let dm: [number, number] | undefined, dd = Infinity
+      for (const q of doorMids) { const d = (q[0] - cx) ** 2 + (q[1] - cz) ** 2; if (d < dd) { dd = d; dm = q } }
+      const lx = dm ? (dm[0] - ox) * ux + (dm[1] - oz) * uz : L / 2, lc = dm ? (dm[0] - ox) * vx + (dm[1] - oz) * vz : 0
+      const faces = [Math.abs(lc), Math.abs(W - lc), Math.abs(lx), Math.abs(L - lx)]
+      const face = faces.indexOf(Math.min(...faces)), dw = Math.min(0.55, (face < 2 ? L : W) / 4), dh = Math.min(2.1, WALL_H - 0.3), t = 0.025
+      if (face < 2) { // doors on a long side (c = inset or W - inset)
+        const c = face === 0 ? inset - t : W - inset + t, am = L / 2
+        bar(am - dw - 0.01, am - 0.01, c, t, 0, dh, door, door); bar(am + 0.01, am + dw + 0.01, c, t, 0, dh, door, door)
+      } else { // on an end (a = inset or L - inset)
+        const a = face === 2 ? inset - t : L - inset + t, cm = W / 2
+        bar(a - t, a + t, cm - dw / 2 - 0.01, dw / 2, 0, dh, door, door); bar(a - t, a + t, cm + dw / 2 + 0.01, dw / 2, 0, dh, door, door)
+      }
+    }
+  })
+  const g = B.geometry()
+  if (!keep) m.set(li, g)
+  return g
 }
 function furnitureMesh(b: Building, li: number, keep?: Keep): THREE.BufferGeometry {
   const pos: number[] = [], nor: number[] = [], col: number[] = []
@@ -528,8 +617,9 @@ export default function Route3D({ building, legs, stage, start, dest, names, cap
       if (li > topSolid) above.push(lf)
       const gl = new THREE.Mesh(g.glass, glassMat); gl.position.y = y; gl.renderOrder = 2; scene.add(gl)
       const fu = new THREE.Mesh(geo(furnitureMesh(building, li, nearRoute(li))), furnMat); fu.position.y = y; scene.add(fu)
-      if (li > topSolid) above.push(d, gl, fu)
-      fullSolid.push(f, w, d, lf, gl, fu)
+      const sl = new THREE.Mesh(stairsAndLifts(building, li), doorMat); sl.position.y = y; scene.add(sl)
+      if (li > topSolid) above.push(d, gl, fu, sl)
+      fullSolid.push(f, w, d, lf, gl, fu, sl)
     }
 
     // The part of a route floor the overview shows solid. A level spans the whole campus, so only the blocks the
@@ -573,7 +663,8 @@ export default function Route3D({ building, legs, stage, start, dest, names, cap
           for (const k of Object.values(g)) geo(k)
           const parts = [new THREE.Mesh(g.floor, solidFloor), new THREE.Mesh(g.walls, solidWall), new THREE.Mesh(g.doors, doorMat),
             new THREE.Mesh(geo(doorLeaves(building, li, walkSegs.get(li) ?? [], keep)), doorMat), new THREE.Mesh(g.glass, glassMat),
-            new THREE.Mesh(geo(furnitureMesh(building, li, (x, z) => keep(x, z) && near(x, z))), furnMat)]
+            new THREE.Mesh(geo(furnitureMesh(building, li, (x, z) => keep(x, z) && near(x, z))), furnMat),
+            new THREE.Mesh(geo(stairsAndLifts(building, li, keep)), doorMat)]
           parts[4].renderOrder = 2
           const f = new THREE.Mesh(geo(floorMesh(building, li, rest).floor), slab)
           const w = new THREE.Mesh(geo(shellMesh(building, li, rest)), skin); w.scale.y = span(li)

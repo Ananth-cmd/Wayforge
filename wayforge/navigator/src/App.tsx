@@ -225,7 +225,8 @@ export default function App() {
   useEffect(() => {
     document.querySelectorAll('.scroll').forEach(el => { el.scrollTop = 0 })
     if (first.current) { first.current = false; return }
-    sound(screen === 'arrived' ? 'arrive' : 'screen')
+    // sound only for a finished task (arriving), not for every screen or tap
+    if (screen === 'arrived') sound('arrive')
   }, [screen, legIdx])
   const backRef = useRef<() => void>(() => {})
   useEffect(() => {
@@ -861,7 +862,6 @@ export default function App() {
   }
 
   // ---------- drawing ----------
-  const onClickCapture = (e: React.MouseEvent) => { if ((e.target as Element).closest('button')) sound('tap') }
   // Handover 6: a screen reader hears the things that happen without being asked - a route being worked out again,
   // a scan landing, arrival, and anything that failed.
   const liveMsg = screen === 'arrived' && dest ? `Arrived at ${dest.title}.`
@@ -915,7 +915,7 @@ export default function App() {
   </>
 
   return (
-    <div className={`sx ${desktop ? 'sx-desk' : 'sx-phone'}${spanned ? ' spanned' : ''}${show3d ? ' is-3d' : ''}`} style={{ '--col': `${colW}px`, '--sx-ctl': `${(desktop ? 16 : cover.t + 12) + 60 + (threeD && !no3d ? 44 : 0)}px`, '--sx-bot': `${desktop ? 16 : cover.b + 12}px`, '--sx-kb': `${desktop ? 0 : kb}px` } as React.CSSProperties} onClickCapture={onClickCapture}>
+    <div className={`sx ${desktop ? 'sx-desk' : 'sx-phone'}${spanned ? ' spanned' : ''}${show3d ? ' is-3d' : ''}`} style={{ '--col': `${colW}px`, '--sx-ctl': `${(desktop ? 16 : cover.t + 12) + 60 + (threeD && !no3d ? 44 : 0)}px`, '--sx-bot': `${desktop ? 16 : cover.b + 12}px`, '--sx-kb': `${desktop ? 0 : kb}px` } as React.CSSProperties}>
       <p className="sx-sr" role="status" aria-live="polite">{liveMsg}</p>
       <div className="sx-map">{mapLayer}</div>
       {!guiding && desktop && <div className="sx-brand" aria-hidden>

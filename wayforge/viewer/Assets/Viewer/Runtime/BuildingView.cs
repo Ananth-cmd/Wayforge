@@ -471,7 +471,9 @@ namespace Wayforge.Viewer
             UpdateRoofs();
         }
 
-        // Stair flights and lift shafts for every link between two levels.
+        // Stair flights and lift shafts for every link between two levels. With one floor shown, that floor keeps its
+        // own: the flights going up from it and its lift shafts, one storey high (before, a single floor showed none).
+        const float LiftStorey = 2.7f;
         void BuildConnectors()
         {
             if (_connectors != null)
@@ -484,6 +486,8 @@ namespace Wayforge.Viewer
             var stairs = new MeshBuilder();
             var lifts = new MeshBuilder();
             var done = new HashSet<string>();
+            var liftsHere = new HashSet<string>();
+            bool single = VisibleLevel != null;
 
             foreach (var link in Building.links)
             {
@@ -491,18 +495,29 @@ namespace Wayforge.Viewer
                 if (la.elevation > lb.elevation) { (la, lb) = (lb, la); (na, nb) = (nb, na); }
                 if (!done.Add(la.id + ":" + na.id + "|" + lb.id + ":" + nb.id)) continue;
 
+                if (single && la.id != VisibleLevel && lb.id != VisibleLevel) continue;
                 float y0 = LevelHeight(la.id), y1 = LevelHeight(lb.id);
                 var room = la.FindRoom(na.room);
                 Rect box = room != null ? MeshUtil.Bounds(room.polygon) : new Rect(na.pos - Vector2.one, Vector2.one * 2f);
 
                 if (link.kind == "lift")
                 {
+                    var lv = la; var n = na; var shaftRoom = room;
+                    if (single)
+                    {
+                        // just this floor's storey of the shaft
+                        if (lb.id == VisibleLevel) { lv = lb; n = nb; shaftRoom = lb.FindRoom(nb.room); }
+                        if (!liftsHere.Add(n.id)) continue;
+                        y0 = LevelHeight(lv.id); y1 = y0 + LiftStorey;
+                        box = shaftRoom != null ? MeshUtil.Bounds(shaftRoom.polygon) : new Rect(n.pos - Vector2.one, Vector2.one * 2f);
+                    }
                     float s = Mathf.Clamp(Mathf.Min(box.width, box.height) * 0.6f, 0.8f, 2f) * 0.5f;
-                    Vector3 c = MeshUtil.ToWorld(na.pos, 0f);
+                    Vector3 c = MeshUtil.ToWorld(n.pos, 0f);
                     lifts.AddBox(new Vector3(c.x - s, y0, c.z - s), new Vector3(c.x + s, y1, c.z + s));
                 }
                 else
                 {
+                    if (single && la.id != VisibleLevel) continue; // a floor shows the flights going up from it
                     AddFlight(stairs, box, y0, y1);
                 }
             }
@@ -583,8 +598,7 @@ namespace Wayforge.Viewer
                 lv.root.transform.localPosition = new Vector3(0f, FloorSpacing * i, 0f);
                 lv.root.SetActive(VisibleLevel == null || VisibleLevel == lv.data.id);
             }
-            BuildConnectors();
-            _connectors.SetActive(VisibleLevel == null);
+            BuildConnectors(); // with one floor shown it keeps that floor's stairs and lifts
             UpdateRoofs();
             _labelsDirty = true;
         }
