@@ -123,6 +123,7 @@ function roomFinder(polys: Vec2[][]) {
 // corridor round it, when its own room was not drawn) does not make that corridor a stair or a lift shaft.
 const VERT_MAX = 90
 const LIFT_MIN = 4 // m2: a lift room smaller than this is a sliver the engine traced, not the shaft
+const LIFT_MAX = 20 // m2: and one bigger than this is not a shaft either (a lobby the lift's point landed in)
 const LIFT_SIZE = 2.2 // m: the shaft drawn for such a lift
 const centroid = (f: Vec2[]): Vec2 => { let x = 0, z = 0; for (const q of f) { x += q[0]; z += q[1] } return [x / f.length, z / f.length] }
 
@@ -364,8 +365,11 @@ function floorFurniture(b: Building, li: number): Furniture {
 // stair rooms have none, as nothing goes up from them. A lift room gets its shaft, one storey high, with a pair of
 // sliding doors on the side facing the room's doorway. Built in the room's own frame (along its longest wall), so
 // rooms in angled blocks work too. Cached per building and floor like floorMesh; with keep, only that part.
-const vertCache = new WeakMap<Building, Map<number, THREE.BufferGeometry>>()
-function stairsAndLifts(b: Building, li: number, keep?: Keep): THREE.BufferGeometry {
+// Two meshes: the stairs (solid) and the lift shafts (drawn see-through, so the route, the lobby and you stay
+// visible through them).
+type Vert = { stairs: THREE.BufferGeometry; lifts: THREE.BufferGeometry }
+const vertCache = new WeakMap<Building, Map<number, Vert>>()
+function stairsAndLifts(b: Building, li: number, keep?: Keep): Vert {
   let m = vertCache.get(b)
   if (!m) { m = new Map(); vertCache.set(b, m) }
   const hit = keep ? undefined : m.get(li)
@@ -375,17 +379,24 @@ function stairsAndLifts(b: Building, li: number, keep?: Keep): THREE.BufferGeome
   // the smallest outline round each, and never one bigger than VERT_MAX
   const kind: string[] = polys.map(() => ''), rf = roomFinder(polys), lone: Vec2[] = []
   const nodeAt = new Map(b.nodes.filter(n => n.level === li).map(n => [n.id, n.pos]))
+  const other = new Set<number>(), lifts: [number, Vec2][] = []
   for (const p of b.pois) {
-    const c = (p.category ?? '').toLowerCase(), v = c === 'lift' ? 'r-lift' : c === 'stair' || c === 'stairs' ? 'r-stair' : ''
-    const pos = v ? nodeAt.get(p.node) : undefined
+    const pos = nodeAt.get(p.node)
     if (!pos) continue
-    const i = rf.at(pos[0], pos[1])
-    if (i >= 0 && rf.area[i] <= VERT_MAX) kind[i] = v
-    // a lift whose shaft the engine traced as a sliver (or not at all): drawn as a standard shaft at the lift itself
-    if (v === 'r-lift' && (i < 0 || rf.area[i] < LIFT_MIN)) lone.push(i >= 0 ? centroid(polys[i]) : pos)
+    const c = (p.category ?? '').toLowerCase(), i = rf.at(pos[0], pos[1])
+    if (c === 'lift') lifts.push([i, pos])
+    else if (c === 'stair' || c === 'stairs') { if (i >= 0 && rf.area[i] <= VERT_MAX) kind[i] = 'r-stair' }
+    else if (i >= 0) other.add(i) // a lobby, a corridor...: never filled with a shaft
+  }
+  // A lift fills its room only when that room is a real shaft: small (LIFT_MIN..LIFT_MAX) and holding nothing but
+  // lifts. Otherwise - the engine traced the shaft as a sliver, or the lift's point lands in the lobby - it is drawn
+  // as a standard shaft at the lift itself (a lobby used to be filled with one, hiding you and the route).
+  for (const [i, pos] of lifts) {
+    if (i >= 0 && rf.area[i] >= LIFT_MIN && rf.area[i] <= LIFT_MAX && !other.has(i) && kind[i] !== 'r-stair') kind[i] = 'r-lift'
+    else lone.push(i >= 0 && rf.area[i] < LIFT_MIN ? centroid(polys[i]) : pos)
   }
   const rise = next ? Math.min(8, Math.max(2.4, next.elevation - lvl.elevation)) : 0
-  const B = boxes()
+  const B = boxes(), BL = boxes() // stairs, lifts
   const treadTop = new THREE.Color(0xe9d7b3), treadSide = new THREE.Color(0xbf9f6e), landing = new THREE.Color(0xddc9a2)
   const rail = new THREE.Color(0x7b8a90), shaft = new THREE.Color(0xc3ccd4), shaftTop = new THREE.Color(0x8d99a5), door = new THREE.Color(0x8a98a6)
   const doorMids = (lvl.doors ?? []).map(d => mid(d.a, d.b))
@@ -406,6 +417,7 @@ function stairsAndLifts(b: Building, li: number, keep?: Keep): THREE.BufferGeome
     const P = (a: number, c: number): [number, number] => [ox + ux * a + vx * c, -(oz + uz * a + vz * c)] // scene x / z
     // a box from (a1, c) to (a2, c) of half width hw, between heights y0 and y1
     const bar = (aa: number, ab: number, c: number, hw: number, y0: number, y1: number, side: THREE.Color, top: THREE.Color) => { const p = P(aa, c), q = P(ab, c); B.add(p[0], p[1], q[0], q[1], hw, y0, y1, side, top) }
+    const lbar = (aa: number, ab: number, c: number, hw: number, y0: number, y1: number, side: THREE.Color, top: THREE.Color) => { const p = P(aa, c), q = P(ab, c); BL.add(p[0], p[1], q[0], q[1], hw, y0, y1, side, top) }
     if (k === 'r-stair') {
       if (!rise) return
       const edge = 0.15
@@ -429,7 +441,7 @@ function stairsAndLifts(b: Building, li: number, keep?: Keep): THREE.BufferGeome
     } else {
       // lift shaft filling the room (a little in from its walls), doors on the face towards the nearest doorway
       const inset = 0.2
-      bar(inset, L - inset, W / 2, W / 2 - inset, 0, WALL_H, shaft, shaftTop)
+      lbar(inset, L - inset, W / 2, W / 2 - inset, 0, WALL_H, shaft, shaftTop)
       let dm: [number, number] | undefined, dd = Infinity
       for (const q of doorMids) { const d = (q[0] - cx) ** 2 + (q[1] - cz) ** 2; if (d < dd) { dd = d; dm = q } }
       const lx = dm ? (dm[0] - ox) * ux + (dm[1] - oz) * uz : L / 2, lc = dm ? (dm[0] - ox) * vx + (dm[1] - oz) * vz : 0
@@ -437,10 +449,10 @@ function stairsAndLifts(b: Building, li: number, keep?: Keep): THREE.BufferGeome
       const face = faces.indexOf(Math.min(...faces)), dw = Math.min(0.55, (face < 2 ? L : W) / 4), dh = Math.min(2.1, WALL_H - 0.3), t = 0.025
       if (face < 2) { // doors on a long side (c = inset or W - inset)
         const c = face === 0 ? inset - t : W - inset + t, am = L / 2
-        bar(am - dw - 0.01, am - 0.01, c, t, 0, dh, door, door); bar(am + 0.01, am + dw + 0.01, c, t, 0, dh, door, door)
+        lbar(am - dw - 0.01, am - 0.01, c, t, 0, dh, door, door); lbar(am + 0.01, am + dw + 0.01, c, t, 0, dh, door, door)
       } else { // on an end (a = inset or L - inset)
         const a = face === 2 ? inset - t : L - inset + t, cm = W / 2
-        bar(a - t, a + t, cm - dw / 2 - 0.01, dw / 2, 0, dh, door, door); bar(a - t, a + t, cm + dw / 2 + 0.01, dw / 2, 0, dh, door, door)
+        lbar(a - t, a + t, cm - dw / 2 - 0.01, dw / 2, 0, dh, door, door); lbar(a - t, a + t, cm + dw / 2 + 0.01, dw / 2, 0, dh, door, door)
       }
     }
   })
@@ -456,9 +468,9 @@ function stairsAndLifts(b: Building, li: number, keep?: Keep): THREE.BufferGeome
       if (d < bd) { bd = d; const l = Math.sqrt(l2); ux = dx / l; uz = dz / l }
     }
     const h = LIFT_SIZE / 2
-    B.add(x - ux * h, -(z - uz * h), x + ux * h, -(z + uz * h), h, 0, WALL_H, shaft, shaftTop)
+    BL.add(x - ux * h, -(z - uz * h), x + ux * h, -(z + uz * h), h, 0, WALL_H, shaft, shaftTop)
   }
-  const g = B.geometry()
+  const g = { stairs: B.geometry(), lifts: BL.geometry() }
   if (!keep) m.set(li, g)
   return g
 }
@@ -633,6 +645,8 @@ export default function Route3D({ building, legs, stage, start, dest, names, cap
     const glassMat = mat(new THREE.MeshLambertMaterial({ color: 0x9fd4ee, emissive: 0x4a90b8, emissiveIntensity: 0.35, transparent: true, opacity: 0.82 }))
     const doorMat = mat(new THREE.MeshLambertMaterial({ vertexColors: true }))
     const furnMat = mat(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }))
+    // lift shafts: see-through, so the route, the lobby and you stay visible through them
+    const liftMat = mat(new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.28, depthWrite: false, side: THREE.DoubleSide, emissive: 0x3c6fb0, emissiveIntensity: 0.12 }))
     // the walked line on each floor, as segments, so each door can ask whether the route goes through it
     const walkSegs = new Map<number, [Vec2, Vec2][]>()
     for (const l of use) {
@@ -669,9 +683,11 @@ export default function Route3D({ building, legs, stage, start, dest, names, cap
       if (li > topSolid) above.push(lf)
       const gl = new THREE.Mesh(g.glass, glassMat); gl.position.y = y; gl.renderOrder = 2; scene.add(gl)
       const fu = new THREE.Mesh(geo(furnitureMesh(building, li, nearRoute(li))), furnMat); fu.position.y = y; scene.add(fu)
-      const sl = new THREE.Mesh(stairsAndLifts(building, li), doorMat); sl.position.y = y; scene.add(sl)
-      if (li > topSolid) above.push(d, gl, fu, sl)
-      fullSolid.push(f, w, d, lf, gl, fu, sl)
+      const vg = stairsAndLifts(building, li)
+      const sl = new THREE.Mesh(vg.stairs, doorMat); sl.position.y = y; scene.add(sl)
+      const lt = new THREE.Mesh(vg.lifts, liftMat); lt.position.y = y; lt.renderOrder = 2; scene.add(lt)
+      if (li > topSolid) above.push(d, gl, fu, sl, lt)
+      fullSolid.push(f, w, d, lf, gl, fu, sl, lt)
     }
 
     // The part of a route floor the overview shows solid. A level spans the whole campus, so only the blocks the
@@ -713,11 +729,12 @@ export default function Route3D({ building, legs, stage, start, dest, names, cap
           const keep = routeKeep(li), rest: Keep = (x, z) => !keep(x, z), near = nearRoute(li)
           const g = floorMesh(building, li, keep)
           for (const k of Object.values(g)) geo(k)
+          const vk = stairsAndLifts(building, li, keep)
           const parts = [new THREE.Mesh(g.floor, solidFloor), new THREE.Mesh(g.walls, solidWall), new THREE.Mesh(g.doors, doorMat),
             new THREE.Mesh(geo(doorLeaves(building, li, walkSegs.get(li) ?? [], keep)), doorMat), new THREE.Mesh(g.glass, glassMat),
             new THREE.Mesh(geo(furnitureMesh(building, li, (x, z) => keep(x, z) && near(x, z))), furnMat),
-            new THREE.Mesh(geo(stairsAndLifts(building, li, keep)), doorMat)]
-          parts[4].renderOrder = 2
+            new THREE.Mesh(geo(vk.stairs), doorMat), new THREE.Mesh(geo(vk.lifts), liftMat)]
+          parts[4].renderOrder = parts[7].renderOrder = 2 // glass and lift shafts: see-through, drawn last
           const f = new THREE.Mesh(geo(floorMesh(building, li, rest).floor), slab)
           const w = new THREE.Mesh(geo(shellMesh(building, li, rest)), skin); w.scale.y = span(li)
           f.renderOrder = w.renderOrder = 1

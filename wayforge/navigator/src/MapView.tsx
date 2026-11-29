@@ -205,16 +205,21 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   }, [building, hasRooms, node])
   const massTop = mass ? Math.max(...mass.map(m => m.top)) : 0
 
-  // whole floor fits at zoom 1 (worked out at the default rotation, so rotating never changes the zoom)
+  // The whole building fits at zoom 1 (worked out at the default rotation, so rotating never changes the zoom). It is
+  // measured over every level, not just the one shown, so a zoom means the same scale on every level: with a size per
+  // level, changing level changed what the camera's zoom meant, and the change of level jumped instead of flying.
   const fit = useMemo(() => {
     const { right: r0, up: u0 } = basis(defYaw)
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity
+    for (const L of building.levels) for (const f of L.floors) for (const p of f) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); z0 = Math.min(z0, p[1]); z1 = Math.max(z1, p[1]) }
+    const cx = Number.isFinite(x0) ? (x0 + x1) / 2 : 0, cz = Number.isFinite(z0) ? (z0 + z1) / 2 : 0
     let mx = 1, my = 1
-    for (const f of lvl.floors) for (const p of f) for (const y of [-SLAB_T, Math.max(WALL_H, massTop * 0.8)]) {
-      const r: V3 = [p[0] - centre[0], y, p[1] - centre[2]]
+    for (const L of building.levels) for (const f of L.floors) for (const p of f) for (const y of [-SLAB_T, Math.max(WALL_H, massTop * 0.8)]) {
+      const r: V3 = [p[0] - cx, y, p[1] - cz]
       mx = Math.max(mx, Math.abs(dot(r, r0))); my = Math.max(my, Math.abs(dot(r, u0)))
     }
     return { mx: mx * 1.08, my: my * 1.12 }
-  }, [lvl, centre, topDown, massTop]) // eslint-disable-line
+  }, [building, topDown, massTop]) // eslint-disable-line
   const aspect = size.w / size.h
   const baseVh = Math.max(fit.my * 2, (fit.mx * 2) / aspect)
 
@@ -250,13 +255,23 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   // it also means crossing between the 3D campus and a floor plan costs one redraw, not one per step.
   const liveCam = useRef<Cam>(cam)
   const glide = useRef({ dirty: false, since: 0, timer: 0, zoomed: false })
-  // every other camera change (rotation, reset, a new level, a tapped block) starts from where the glide got to
+  // a camera flight in progress (flyTo, below): its frame request and where it is going
+  const flight = useRef<{ raf: number; to: Cam | null }>({ raf: 0, to: null })
+  const stopFlight = () => { if (flight.current.raf) cancelAnimationFrame(flight.current.raf); flight.current.raf = 0; flight.current.to = null }
+  // flyTo is built further down (it needs the projection); this forwards to it, so reset and the effects can use it
+  const flyRef = useRef<(f: Cam | ((c: Cam) => Cam), minBump?: number, together?: boolean) => void>(() => {})
+  const flyTo = (f: Cam | ((c: Cam) => Cam), minBump = 0, together = false) => flyRef.current(f, minBump, together)
+  // every other camera change (rotation, the borders moving) starts from where the glide or a flight got to, at once
   const setCam = (f: Cam | ((c: Cam) => Cam)) => {
+    stopFlight()
     const g = glide.current
     if (g.timer) { clearTimeout(g.timer); g.timer = 0 }
-    const wasDirty = g.dirty
     g.dirty = false; g.since = 0; g.zoomed = false
-    setCamState(c => { const base = wasDirty ? liveCam.current : c; return typeof f === 'function' ? f(base) : f })
+    // liveCam is always the latest camera (as shown, or about to be): updated here at once, so a flight started in the
+    // same moment (a level change right after the borders moved) starts from it and not from the last frame drawn
+    const next = typeof f === 'function' ? f(liveCam.current) : f
+    liveCam.current = next
+    setCamState(next)
   }
   const { t: target, zoom, yaw } = cam
   const { right, fwdH, fwd, up } = basis(yaw)
@@ -310,9 +325,14 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   }
   // back to the starting view, but never further out than the zoom-out limit the - button stops at (framing the whole
   // floor could ask for more than that, so reset used to show the map smaller than zooming out ever could)
-  const reset = () => { const f = framed(), z = Math.min(f.zoom, zoomFit); setCam({ ...f, zoom: z, t: clampView(f.t, z) }) }
+  // Flown to (zoomed out and in) unless the view itself changes (2D <-> 3D, another building), which can only be redrawn.
+  const reset = (snap = false, bump = 0) => { const f = framed(), z = Math.min(f.zoom, zoomFit), to = { ...f, zoom: z, t: clampView(f.t, z) }; if (snap) setCam(to); else flyTo(to, bump) }
   // the borders moved (window resized, a panel opened, 3D <-> 2D, map turned): pull the view back inside them
-  useEffect(() => { setCam(c => { const z = Math.min(c.zoom, zoomFit), t = clampView(c.t, z); return z === c.zoom && t[0] === c.t[0] && t[2] === c.t[2] ? c : { ...c, zoom: z, t } }) }, [zoomFit, contentBox]) // eslint-disable-line
+  useEffect(() => {
+    const fit = (c: Cam) => { const z = Math.min(c.zoom, zoomFit), t = clampView(c.t, z); return z === c.zoom && t[0] === c.t[0] && t[2] === c.t[2] ? c : { ...c, zoom: z, t } }
+    if (flight.current.to) flyTo(fit) // mid-flight (a tapped block switching level): keep flying, to a target inside the borders
+    else setCam(fit)
+  }, [zoomFit, contentBox]) // eslint-disable-line
   // changing level keeps the view: same spot, same scale, same rotation (the levels share one plan), so you stay on
   // the building you were looking at. it still reframes when the new level has something to show (a route stretch,
   // a picked place) or nothing near where you were looking (that block has no such level)
@@ -320,12 +340,17 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   useEffect(() => {
     const s = seen.current
     seen.current = { ...s, building, floor, topDown }
-    if (s.vh > 0 && s.floor !== floor && s.building === building && s.topDown === topDown && !focusKey) {
-      const half = Math.max(10, (s.vh * aspect) / 2) // metres either side of where you were looking
-      const near = lvl.floors.some(f => f.some(p => Math.abs(p[0] - cam.t[0]) < half && Math.abs(p[1] - cam.t[2]) < half))
-      if (near) { setCam(c => { const z = Math.min(zoomFit, Math.max(0.02, s.vh / baseVh)); return { ...c, zoom: z, t: clampView(c.t, z) } }); return }
+    // where the camera is (or is flying to: a tapped block flies in and switches level on the way)
+    const at = flight.current.to ?? liveCam.current, vh = flight.current.to ? baseVh * flight.current.to.zoom : s.vh
+    const levelChange = s.floor !== floor && s.building === building && s.topDown === topDown
+    if (vh > 0 && levelChange && !focusKey) {
+      const half = Math.max(10, (vh * aspect) / 2) // metres either side of where you were looking
+      const near = lvl.floors.some(f => f.some(p => Math.abs(p[0] - at.t[0]) < half && Math.abs(p[1] - at.t[2]) < half))
+      // same spot and scale, with a short zoom out and back in so the change of level reads as a transition
+      if (near) { flyTo(c => { const z = Math.min(zoomFit, Math.max(0.02, vh / baseVh)); return { ...c, zoom: z, t: clampView(c.t, z) } }, 0.1); return }
     }
-    reset()
+    // a new view (2D <-> 3D, another building, the first frame) is drawn at once; a picked place or a new level flies
+    reset(s.building !== building || s.topDown !== topDown || s.vh === 0, levelChange ? 0.1 : 0)
   }, [centre, floor, topDown, focusKey, size.ready]) // eslint-disable-line
   useEffect(() => { seen.current.vh = baseVh * zoom }, [baseVh, zoom]) // the scale you were at, for the next level change
 
@@ -797,8 +822,11 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   const svgRef = useRef<SVGSVGElement>(null)
   const sinp = Math.sin(pitch)
   const live = useRef({ sinp, right, fwdH, zoomFit, clampView, baseVh, h: size.h, view, k, projAt, centre })
-  // eslint-disable-next-line react-hooks/refs -- latest-value ref / one-off sync, intentional
-  live.current = { sinp, right, fwdH, zoomFit, clampView, baseVh, h: size.h, view, k, projAt, centre }
+  // Updated once the drawing is on screen, not while rendering: React can render a new level a moment before it shows
+  // it, and a flight frame in between scaled the old picture by the new level's numbers (one frame far too big).
+  useLayoutEffect(() => {
+    live.current = { sinp, right, fwdH, zoomFit, clampView, baseVh, h: size.h, view, k, projAt, centre }
+  })
   // move the picture last drawn (at cam) onto liveCam
   const applyGlide = () => {
     const L = live.current, c = liveCam.current, kl = (L.baseVh * c.zoom) / L.h, v = L.projAt(c.t, L.centre)
@@ -807,14 +835,64 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     if (svg) { svg.style.transform = tf; svg.style.overflow = 'visible' }
     if (c3) c3.style.transform = tf
   }
+  // ---- camera flights: building, level and room changes, the zoom buttons and reset ease there (zooming out and back
+  // in on the way when they travel far) instead of jumping. Like a gesture, a flight only moves the picture already
+  // drawn (applyGlide), so it costs nothing per frame; the map is redrawn once, where it lands. Turning the map, or a
+  // phone set to reduce motion, still goes straight there.
+  const reduceMotion = typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only from event handlers and effects
+  flyRef.current = (f: Cam | ((c: Cam) => Cam), minBump = 0, together = false) => {
+    // from what is on screen: the picture as drawn, or where a gesture / flight has moved it
+    const from = liveCam.current, to = typeof f === 'function' ? f(flight.current.to ?? from) : f
+    const L = live.current, dist = Math.hypot(to.t[0] - from.t[0], to.t[2] - from.t[2]), span = L.baseVh * Math.max(from.zoom, to.zoom)
+    const zr = Math.abs(Math.log(to.zoom / from.zoom))
+    if (to.yaw !== from.yaw || reduceMotion || (dist < span * 0.005 && zr < 0.01 && !minBump)) { setCam(to); return }
+    stopFlight()
+    const g = glide.current
+    if (g.timer) { clearTimeout(g.timer); g.timer = 0 }
+    const bump = Math.max(minBump, Math.min(0.45, (dist / span) * 0.6)) // how far it pulls out on the way
+    const D = Math.min(900, 380 + 300 * Math.min(1, dist / span + zr / 2)) // ms
+    const t0 = performance.now(), lz0 = Math.log(from.zoom), lz1 = Math.log(to.zoom), zoomIn = lz1 < lz0
+    const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2) // ease in-out
+    flight.current.to = to
+    g.dirty = true; g.zoomed = true
+    const step = (now: number) => {
+      // (a frame's timestamp is when the frame began, which can be just before the flight started: never below 0, or
+      // the first frame eased backwards - a jump the wrong way)
+      const e = Math.max(0, Math.min(1, (now - t0) / D)), k = ease(e)
+      // Going in, it travels first and closes in after; going out, it pulls back first and travels after. Doing both
+      // at once made a far building slide across the screen faster than you could follow (half the view per frame).
+      // (a zoom about a point - the buttons, double-click - moves and scales together, so that point stays put)
+      const kp = together ? k : ease(zoomIn ? Math.min(1, e / 0.75) : Math.max(0, (e - 0.25) / 0.75)), kz = together ? k : ease(zoomIn ? Math.max(0, (e - 0.25) / 0.75) : Math.min(1, e / 0.75))
+      const zoom = Math.exp(lz0 + (lz1 - lz0) * kz) * (1 + bump * Math.sin(Math.PI * k))
+      liveCam.current = { yaw: to.yaw, zoom, t: [from.t[0] + (to.t[0] - from.t[0]) * kp, 0, from.t[2] + (to.t[2] - from.t[2]) * kp] }
+      applyGlide()
+      if (e < 1) { flight.current.raf = requestAnimationFrame(step); return }
+      flight.current.raf = 0; flight.current.to = null
+      g.dirty = false; g.since = 0; g.zoomed = false
+      liveCam.current = to
+      setCamState(to)
+    }
+    flight.current.raf = requestAnimationFrame(step)
+  }
+  useEffect(() => () => stopFlight(), [])
+  // the zoom buttons and double-click: a short flight, about the middle of the view (or the point clicked)
+  const zoomBy = (factor: number, px = 0, py = 0) => flyTo(c => {
+    const { sinp, right, fwdH, clampView, zoomFit, baseVh, h } = live.current
+    const k = (baseVh * c.zoom) / h, z = Math.min(zoomFit, Math.max(0.02, c.zoom * factor)), r = z / c.zoom
+    const t: V3 = [c.t[0] + right[0] * px * k * (1 - r) + (fwdH[0] * py * k * (r - 1)) / sinp, 0, c.t[2] + right[2] * px * k * (1 - r) + (fwdH[2] * py * k * (r - 1)) / sinp]
+    return { ...c, zoom: z, t: clampView(t, z) }
+  }, 0, true)
   // after each redraw: the picture now matches the camera, so the glide transform comes off (the 3D canvas redraws
   // on the next frame, so its transform comes off then). A gesture still going on keeps gliding from the new picture.
+  // (also when the drawing's own scale or centre changes under a flight - a new level has a new base scale - or that
+  // frame showed the new floor with the old transform)
   useLayoutEffect(() => {
     if (glide.current.dirty) { applyGlide(); return }
     liveCam.current = cam
     const svg = svgRef.current
     if (svg) { svg.style.transform = ''; svg.style.overflow = '' }
-  }, [cam])
+  }, [cam, baseVh, centre, size.w, size.h])
   useEffect(() => {
     if (glide.current.dirty) return
     const id = requestAnimationFrame(() => { const c3 = ref.current?.querySelector<HTMLElement>('.campus3d'); if (c3 && !glide.current.dirty) c3.style.transform = '' })
@@ -828,6 +906,7 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     const q = queue.current
     const dx = q.dx, dy = q.dy, f = q.f, px = q.px, py = q.py
     q.dx = 0; q.dy = 0; q.f = 1
+    stopFlight() // a gesture takes over from a flight where it is
     const { sinp, right, fwdH, clampView, zoomFit, baseVh, h } = live.current
     const c = liveCam.current, k = (baseVh * c.zoom) / h
     const move = (t: V3, a: number, b: number): V3 => [t[0] + right[0] * a + fwdH[0] * b, 0, t[2] + right[2] * a + fwdH[2] * b]
@@ -901,7 +980,7 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
       }
       if (hit) {
         const span = Math.max(hit.box[1] - hit.box[0], hit.box[3] - hit.box[2]) * 1.25
-        setCam(c => ({ ...c, t: [hit!.centre[0], 0, hit!.centre[1]], zoom: Math.min(MASS_ZOOM * 0.8, zoomFit, Math.max(0.02, span / aspect / baseVh)) }))
+        flyTo(c => ({ ...c, t: [hit!.centre[0], 0, hit!.centre[1]], zoom: Math.min(MASS_ZOOM * 0.8, zoomFit, Math.max(0.02, span / aspect / baseVh)) }))
         // the floor plan only shows the floor being looked at: tell the app which block, so it can switch to a floor
         // that block has (a 4-storey block looked at on Level 6 would otherwise show nothing at all)
         onBlock?.(hit.name)
@@ -953,7 +1032,7 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
           view={{ centre, right, up, fwd, at: view, vw, vh }} onReady={() => setCampus3d('ready')} onFail={() => setCampus3d('failed')} />
       </Suspense>}
       <svg ref={svgRef} className={[onPick ? 'pickable' : '', rooms ? 'has-rooms' : '', pxPerM < 2 ? 'far' : '', massMode ? 'mass' : ''].filter(Boolean).join(' ') || undefined} viewBox={`${view[0] - vw / 2} ${view[1] - vh / 2} ${vw} ${vh}`} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
-        onContextMenu={e => e.preventDefault()} onDoubleClick={e => { const [px, py] = fromCentre(e.clientX, e.clientY); zoomAt(0.6, px, py) }} role="img" aria-label={`${lvl.name} map`}>
+        onContextMenu={e => e.preventDefault()} onDoubleClick={e => { const [px, py] = fromCentre(e.clientX, e.clientY); zoomBy(0.6, px, py) }} role="img" aria-label={`${lvl.name} map`}>
         <defs>
           <FacadePatterns />
           <symbol id="wf-i-toilet" viewBox="0 0 24 24"><g fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="5" r="1.6" /><circle cx="16" cy="5" r="1.6" /><path d="M8 9v11M16 9l-3 7h6zM16 16v4" /></g></symbol>
@@ -1014,9 +1093,9 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
         </div>
       )}
       <div className="map-ctrl">
-        <button aria-label="Zoom in" onClick={() => zoomAt(1 / 1.5)}>+</button>
-        <button aria-label="Zoom out" onClick={() => zoomAt(1.5)}>−</button>
-        <button aria-label="Reset view" onClick={reset} title="Reset view">⟲</button>
+        <button aria-label="Zoom in" onClick={() => zoomBy(1 / 1.5)}>+</button>
+        <button aria-label="Zoom out" onClick={() => zoomBy(1.5)}>−</button>
+        <button aria-label="Reset view" onClick={() => reset()} title="Reset view">⟲</button>
       </div>
     </div>
   )
