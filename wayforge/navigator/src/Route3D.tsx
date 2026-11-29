@@ -89,6 +89,8 @@ const roomType = (category: string, name: string) => {
   if (/\b(wc|toilet|restroom|washroom)/.test(n) || c === 'toilet') return 'toilet'
   if (/canteen|caf[eé]|food|dining|kiosk/.test(n) || c === 'food') return 'food'
   if (/library|bookshop/.test(n)) return 'lib'
+  // a lift lobby is a lobby (checked before the lifts: its name says 'Lift' too)
+  if (c === 'lobby' || /lobby|foyer|atrium/.test(n)) return 'lobby'
   if (c === 'lift' || /\blift\b/.test(n)) return 'lift'
   if (c === 'stair' || c === 'stairs' || /\bstair/.test(n)) return 'stair'
   if (c === 'corridor' || /corridor|link bridge|walkway/.test(n)) return 'corr'

@@ -75,6 +75,8 @@ const roomClass = (category: string, name: string) => {
   if (/\b(wc|toilet|restroom|washroom)/.test(n) || c === 'toilet') return 'r-toilet'
   if (/canteen|caf[eé]|food|dining|kiosk/.test(n) || c === 'food') return 'r-food'
   if (/library|bookshop/.test(n)) return 'r-lib'
+  // a lift lobby is a lobby (checked before the lifts: its name says 'Lift' too)
+  if (c === 'lobby' || /lobby|foyer|atrium/.test(n)) return 'r-lobby'
   if (c === 'lift' || /\blift\b/.test(n)) return 'r-lift'
   if (c === 'stair' || c === 'stairs' || /\bstair/.test(n)) return 'r-stair'
   if (c === 'corridor' || /corridor|link bridge|walkway/.test(n)) return 'r-corr'
@@ -337,8 +339,9 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   // the borders moved (window resized, a panel opened, 3D <-> 2D, map turned): pull the view back inside them
   useEffect(() => {
     const fit = (c: Cam) => { const z = Math.min(c.zoom, zoomFit), t = clampView(c.t, z); return z === c.zoom && t[0] === c.t[0] && t[2] === c.t[2] ? c : { ...c, zoom: z, t } }
-    if (flight.current.to) flyTo(fit) // mid-flight (a tapped block switching level): keep flying, to a target inside the borders
-    else setCam(fit)
+    // Eased too: on a phone the borders move whenever a sheet opens or closes (picking a level, a search), and pulling
+    // the view in at once was a snap. Mid-flight (a tapped block switching level) it keeps flying, to a target inside.
+    flyTo(fit)
   }, [zoomFit, contentBox]) // eslint-disable-line
   // changing level keeps the view: same spot, same scale, same rotation (the levels share one plan), so you stay on
   // the building you were looking at. it still reframes when the new level has something to show (a route stretch,
@@ -852,6 +855,10 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     // from what is on screen: the picture as drawn, or where a gesture / flight has moved it
     const from = liveCam.current, to = typeof f === 'function' ? f(flight.current.to ?? from) : f
     const L = live.current, dist = Math.hypot(to.t[0] - from.t[0], to.t[2] - from.t[2]), span = L.baseVh * Math.max(from.zoom, to.zoom)
+    // already flying there (the borders checking the same target again, as a phone's sheet closes): let it fly on
+    // (a level change asking for the same spot with its zoom out-and-in still replaces a plain flight)
+    const cur = flight.current.to
+    if (cur && !minBump && to.yaw === cur.yaw && Math.hypot(to.t[0] - cur.t[0], to.t[2] - cur.t[2]) < span * 0.005 && Math.abs(Math.log(to.zoom / cur.zoom)) < 0.01) return
     const zr = Math.abs(Math.log(to.zoom / from.zoom))
     if (to.yaw !== from.yaw || reduceMotion || (dist < span * 0.005 && zr < 0.01 && !minBump)) { setCam(to); return }
     stopFlight()
@@ -859,7 +866,12 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     if (g.timer) { clearTimeout(g.timer); g.timer = 0 }
     const bump = Math.max(minBump, Math.min(0.45, (dist / span) * 0.6)) // how far it pulls out on the way
     const D = Math.min(1000, 450 + 350 * Math.min(1, dist / span + zr / 2)) // ms
-    const t0 = performance.now(), lz0 = Math.log(from.zoom), lz1 = Math.log(to.zoom), zoomIn = lz1 < lz0
+    // The flight's own clock: each frame moves it on by the time since the last frame, but by 50 ms at most. Drawing a
+    // new level can hold up the next frame for half a second on a phone; counting real time, that wait used up the
+    // whole flight and it landed with no animation at all. (It never runs backwards either: a frame's timestamp can be
+    // a moment before the flight started, and the first frame once eased the wrong way.)
+    let last = -1, clock = 0
+    const lz0 = Math.log(from.zoom), lz1 = Math.log(to.zoom), zoomIn = lz1 < lz0
     const ease = (x: number) => x * x * x * (x * (6 * x - 15) + 10) // smootherstep: starts and stops gently
     flight.current.to = to
     g.dirty = true; g.zoomed = true
@@ -867,9 +879,9 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     // so they grew and shrank with it and then jumped to their new places - most of what looked wonky.
     svgRef.current?.classList.add('flying')
     const step = (now: number) => {
-      // (a frame's timestamp is when the frame began, which can be just before the flight started: never below 0, or
-      // the first frame eased backwards - a jump the wrong way)
-      const e = Math.max(0, Math.min(1, (now - t0) / D)), k = ease(e)
+      if (last >= 0) clock += Math.min(50, Math.max(0, now - last))
+      last = now
+      const e = Math.min(1, clock / D), k = ease(e)
       // Going in, it travels first and closes in after; going out, it pulls back first and travels after. Doing both
       // at once made a far building slide across the screen faster than you could follow (half the view per frame).
       // (a zoom about a point - the buttons, double-click - moves and scales together, so that point stays put)

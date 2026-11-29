@@ -124,7 +124,7 @@ export function furnish(polys: Vec2[][], cls: string[], names: string[]): Furnit
         }
       }
     } else if (c === 'r-lobby') {
-      if (A < 12) continue
+      if (A < 12 || /\blift\b/.test(nm)) continue // lift lobbies stay clear: people wait and walk through there
       const sofaL = Math.min(2.2, L * 0.3), a = L * (0.2 + r() * 0.5), b = W / 2
       box('sofa', a - sofaL / 2, b - 1.5, sofaL, 0.75); box('sofa', a - sofaL / 2, b + 0.75, sofaL, 0.75); box('table', a - 0.5, b - 0.4, 1, 0.8)
       disc('plant', 0.55, 0.55, 0.3); disc('plant', L - 0.55, W - 0.55, 0.3)
