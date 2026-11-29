@@ -116,7 +116,7 @@ h3 { font-size: 20px; font-weight: 700; }
 .corners::after { content: ''; position: absolute; inset: 28px; border: 2px solid #fff; border-radius: 2px; }
 
 /* map */
-.mapview { position: absolute; inset: 0; overflow: hidden; }
+.mapview { position: absolute; inset: 0; overflow: hidden; overflow: clip; } /* clip: the rendered campus reaches past the edges (.campus3d below), and a hidden overflow can still be scrolled to it, shifting the whole map */
 .mapview svg { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
 .mapview > svg[role="img"] { transform-origin: 50% 50%; will-change: transform; } /* the map glides as one layer while you zoom or pan */
 /* While it glides, the drawing shows past its edges, so a pan or a zoom out shows ground instead of a blank strip until
