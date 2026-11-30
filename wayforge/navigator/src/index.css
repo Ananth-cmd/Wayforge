@@ -1027,3 +1027,128 @@ html, body { overflow-x: hidden; }
 /* map flights (MapView flyTo): names, icons and signs fade out while the map flies and back in where it lands */
 .mapview > svg[role="img"] :is(.m-label, .m-block, .m-icon, .m-lm, .m-vt, .m-hi, .m-entrance) { transition: opacity 0.22s ease-out; }
 .mapview > svg.flying :is(.m-label, .m-block, .m-icon, .m-lm, .m-vt, .m-hi, .m-entrance) { opacity: 0; transition-duration: 0.12s; }
+
+
+/* ===================== 30 Nov: bottom navigation, QR location, Saved places, Preferences =====================
+   From the Wayforge_SIT designs (qr*, saved*, settings*), drawn in the navigator's own red / charcoal / white rather than
+   copied: the chosen tab and the chosen preference are pink with red, the camera button is charcoal like the chips. */
+
+/* bottom navigation: Explore / Saved / Settings (home screens only; gone once a route is being planned or walked) */
+.sx-tabs { display: flex; gap: 6px; margin-top: 10px; padding: 6px; border-radius: 22px; background: var(--sx-card); box-shadow: var(--sx-shadow); }
+.sx-tabs button { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-height: 54px; border-radius: 16px; font-size: 12px; font-weight: 600; color: var(--sx-muted); text-align: center; }
+.sx-tabs button:hover:not(.on) { color: var(--sx-ink); background: var(--sx-item); }
+.sx-tabs button.on { background: var(--sx-pink); color: var(--sx-red-2); font-weight: 700; }
+.sx .sx-tabs .ico { width: 22px; height: 22px; }
+.sx-bottom > .sx-tabs:first-child { margin-top: 0; }
+.sx-bottom > .sx-card + .sx-tabs { margin-top: 10px; }
+
+/* charcoal button with an icon: "Scan QR · set current location" */
+.sx-btn.ink { background: var(--sx-ink); color: #fff; width: 100%; }
+.sx-btn.ink:hover:not(:disabled) { background: #000; }
+.sx-ibtn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.sx .sx-ibtn .ico { width: 18px; height: 18px; }
+.sx-eyebrow { font-size: 10.5px; font-weight: 800; letter-spacing: 0.4px; text-transform: uppercase; color: var(--sx-red); }
+.sx-card > .sx-btn.plain { align-self: center; min-height: 40px; margin: -4px 0 -6px; }
+
+/* start picker: block / level as two pills, a "QR" tag on recent starts */
+.sx-filters { justify-content: stretch; }
+.sx-filters button { flex: 1; justify-content: center; min-height: 42px; border-radius: 21px; background: var(--sx-item); font-size: 14px; }
+.sx-filters button:hover { background: #eeeeee; }
+.sx-item.tagged { position: relative; padding-right: 64px; }
+.sx-tag { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); padding: 3px 9px; border-radius: 10px; background: var(--sx-card); color: var(--sx-red); font-size: 10.5px; font-weight: 800; font-style: normal; letter-spacing: 0.3px; }
+.sx-item.sel .sx-tag { background: #fff; }
+
+/* the scanner: the camera fills the screen (the column on desktop), title on top, the ways out in a card below */
+.sx-scan { position: absolute; inset: 0; z-index: 20; overflow: hidden; background: var(--sx-ink); color: #fff; }
+.sx-desk .sx-scan { left: 16px; top: 16px; bottom: 16px; right: auto; width: var(--col); border-radius: 22px; box-shadow: var(--sx-shadow); }
+.sx-cam { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: calc(110px + env(safe-area-inset-top)) 20px 290px; container-type: size; }
+.sx-cam video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.sx-cam-frame { position: relative; flex: none; width: min(72cqw, 80cqh, 280px); aspect-ratio: 1; display: grid; place-items: center; border-radius: 22px; border: 2px solid rgba(255, 255, 255, 0.9); box-shadow: 0 0 0 100vmax rgba(20, 20, 20, 0.5); }
+.sx-cam-frame i { position: absolute; left: 8%; right: 8%; top: 10%; height: 2px; border-radius: 1px; background: var(--sx-red); box-shadow: 0 0 10px 1px rgba(215, 25, 32, 0.85); animation: sx-scan 2.4s ease-in-out infinite alternate; }
+@keyframes sx-scan { to { top: 90%; } }
+.sx-cam > .sx-spin { position: absolute; top: calc(50% - 14px - 90px); border-color: rgba(255, 255, 255, 0.2); border-top-color: #fff; }
+.sx-cam-msg { position: relative; max-width: 100%; padding: 7px 14px; border-radius: 999px; background: rgba(20, 20, 20, 0.7); font-size: 12.5px; font-weight: 600; line-height: 1.35; text-align: center; color: #fff; }
+.sx-cam-msg.bad { background: var(--sx-red); }
+.sx-cam-torch { position: absolute; top: calc(100px + env(safe-area-inset-top)); right: 16px; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: rgba(20, 20, 20, 0.55); color: #fff; }
+.sx-cam-torch[aria-pressed="true"] { background: #fff; color: var(--sx-ink); }
+.sx .sx-cam-torch .ico { width: 20px; height: 20px; }
+.sx-scan-head { position: absolute; left: 0; right: 0; top: 0; padding: calc(28px + env(safe-area-inset-top)) 20px 28px; background: linear-gradient(rgba(20, 20, 20, 0.85), transparent); }
+.sx .sx-scan-head h1 { color: #fff; font-size: 24px; }
+.sx-scan-head p { margin-top: 6px; font-size: 13.5px; color: #e6e6e6; }
+.sx-scan-card { position: absolute; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 8px; padding: 16px; border-radius: 22px; background: var(--sx-card); color: var(--sx-ink); box-shadow: var(--sx-shadow); }
+.sx-scan-card > p { font-size: 12.5px; color: var(--sx-muted); padding: 0 4px 2px; }
+.sx-scan-card .sx-btn.plain { align-self: center; min-height: 40px; }
+/* the camera can't be used: help on a light page */
+.sx-scan.help { background: var(--sx-bg); color: var(--sx-ink); overflow-y: auto; }
+.sx-scan-help { min-height: 100%; display: flex; flex-direction: column; justify-content: center; gap: 12px; padding: calc(24px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom)); }
+.sx-scan-help h1 { font-size: 24px; }
+.sx-scan-help > p { font-size: 13.5px; line-height: 1.45; color: var(--sx-muted); margin-bottom: 8px; }
+.sx-scan-help .sx-btn.plain { align-self: center; min-height: 40px; }
+.sx-scan-help .sx-red { text-align: center; }
+.sx-ok-badge { flex: none; width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; background: var(--sx-pink); color: var(--sx-red); margin-bottom: 4px; }
+.sx .sx-ok-badge .ico { width: 24px; height: 24px; }
+
+/* location found (and saved place): the place in a grey box, a pink tip */
+.sx-backpill { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; min-height: 40px; padding: 0 16px 0 10px; border-radius: 20px; background: var(--sx-card); box-shadow: var(--sx-shadow); font-size: 13.5px; font-weight: 700; color: var(--sx-ink); }
+.sx-backpill .caret { transform: rotate(90deg); }
+.sx-found { padding: 14px 16px; border-radius: 16px; background: var(--sx-item); }
+.sx .sx-found h1 { font-size: 22px; }
+.sx-found p { margin-top: 4px; font-size: 12.5px; color: var(--sx-muted); }
+.sx-tip { display: flex; flex-direction: column; gap: 3px; padding: 11px 14px; border-radius: 14px; background: var(--sx-pink); }
+.sx-tip b { font-size: 13px; font-weight: 700; color: var(--sx-red-2); }
+.sx-tip p { font-size: 12.5px; line-height: 1.4; color: #4a4a4a; }
+
+/* save button on the route card, and the "saved" note */
+.sx-save { color: var(--sx-ink); }
+.sx-save.on { background: var(--sx-pink); color: var(--sx-red); }
+.sx .sx-save .ico { width: 18px; height: 18px; }
+.sx-toast { position: absolute; left: 0; right: 0; bottom: calc(100% + 10px); display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 16px; border-radius: 18px; background: var(--sx-ink); color: #fff; box-shadow: var(--sx-shadow); font-size: 13px; font-weight: 600; animation: sx-up 0.2s ease-out; }
+.sx-toast span { flex: 1; min-width: 0; }
+.sx-toast button { flex: none; min-height: 36px; padding: 0 14px; border-radius: 18px; background: rgba(255, 255, 255, 0.14); color: #fff; font-weight: 700; }
+@keyframes sx-up { from { transform: translateY(8px); opacity: 0; } }
+
+/* pages: Saved places, Preferences. Phones: the whole screen above the bottom navigation; desktop: the left column */
+.sx-page { position: absolute; z-index: 5; inset: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 12px; padding: calc(20px + env(safe-area-inset-top)) 16px calc(var(--sx-cover-b, 90px) + 24px); background: var(--sx-bg); }
+.sx-desk .sx-page { left: 16px; top: 16px; right: auto; bottom: calc(var(--sx-cover-b, 90px) + 10px); width: var(--col); padding: 22px 16px 16px; border-radius: 22px; box-shadow: var(--sx-shadow); }
+.sx-page-head { padding: 4px 4px 6px; }
+.sx .sx-page-head h1 { font-size: 26px; letter-spacing: -0.5px; }
+.sx-page-head p { margin-top: 4px; font-size: 13px; color: var(--sx-muted); }
+.sx-pcard { flex: none; display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 20px; background: var(--sx-card); box-shadow: 0 1px 3px rgba(36, 36, 36, 0.06); }
+.sx .sx-pcard h2 { font-size: 16px; }
+.sx-pcard-t { display: flex; flex-direction: column; gap: 4px; }
+.sx-pcard-t small { font-size: 12.5px; color: var(--sx-muted); }
+.sx-pcard .sx-row .sx-btn.plain { flex: 0 0 auto; padding: 0 20px; background: var(--sx-item); }
+.sx-undo { flex-direction: row; align-items: center; }
+.sx-undo b { flex: 1; font-size: 14px; }
+.sx-undo .sx-btn { flex: none; width: auto; }
+.sx-pnote { font-size: 12.5px; line-height: 1.4; color: var(--sx-muted); }
+.sx-pnote b { color: var(--sx-ink); }
+.sx-pfoot { padding: 0 4px; font-size: 12px; color: var(--sx-muted); }
+.sx-page > .sx-btn { flex: none; }
+/* two choices side by side: the chosen one pink, outlined in red, ticked */
+.sx-choice { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.sx-choice button { position: relative; display: flex; flex-direction: column; gap: 2px; min-height: 64px; padding: 12px 12px 12px 14px; border-radius: 16px; background: var(--sx-item); border: 2px solid transparent; text-align: left; }
+.sx-choice button:hover:not(.on) { background: #eeeeee; }
+.sx-choice button.on { background: var(--sx-pink); border-color: var(--sx-red); }
+.sx-choice b { font-size: 14px; font-weight: 700; color: var(--sx-ink); padding-right: 24px; }
+.sx-choice small { font-size: 11.5px; color: var(--sx-muted); }
+.sx-choice-tick { position: absolute; top: 10px; right: 10px; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; border: 2px solid #cfcfcf; background: #fff; }
+.sx-choice button.on .sx-choice-tick { border-color: var(--sx-red); background: var(--sx-red); color: #fff; }
+.sx .sx-choice-tick .ico { width: 12px; height: 12px; }
+/* settings rows with a red switch */
+.sx-set { flex: none; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 10px 14px; border-radius: 16px; background: var(--sx-item); text-align: left; }
+.sx-set + .sx-set { margin-top: -4px; }
+button.sx-set:hover:not(:disabled) { background: #eeeeee; }
+.sx-set:disabled { opacity: 0.5; }
+.sx-set-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sx-set-txt b { font-size: 14px; font-weight: 700; color: var(--sx-ink); }
+.sx-set-txt small { font-size: 12px; line-height: 1.35; color: var(--sx-muted); }
+.sx-switch { position: relative; flex: none; width: 44px; height: 26px; border-radius: 13px; background: #cfcfcf; transition: background 0.18s; }
+.sx-switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); transition: transform 0.18s; }
+.sx-set[aria-checked="true"] .sx-switch { background: var(--sx-red); }
+.sx-set[aria-checked="true"] .sx-switch::after { transform: translateX(18px); }
+/* a page or the scanner covers the map controls on phones */
+.sx-phone.has-page .sx-side, .sx-phone.has-page .map-ctrl, .sx-phone.has-page .view-toggle, .sx-phone.has-page .r3d-switch { display: none; }
+@media (max-width: 360px) { .sx-tabs button { font-size: 11.5px; } .sx-choice b { font-size: 13px; } }
+/* on a page (phones) the bottom navigation sits on the page's own background, so the list doesn't show under it */
+.sx-phone.has-page .sx-bottom::before { content: ''; position: absolute; z-index: -1; left: -16px; right: -16px; top: -12px; bottom: calc(-12px - env(safe-area-inset-bottom)); background: linear-gradient(rgba(245, 245, 245, 0), var(--sx-bg) 12px); }

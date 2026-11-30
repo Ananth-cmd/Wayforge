@@ -28,13 +28,15 @@
  *   - Start / destination picker (building, level, room), search, recent places, QR
  *   - Route preview, step-by-step guidance, arrival and nearby facilities
  *   - Accessibility: keyboard search, ARIA, Esc as Back
+ *   - Bottom navigation (Explore / Saved / Settings), Saved places, Preferences
+ *   - QR location: scan, confirm the place found, camera problems, checkpoint links
  *   Ananthan Elangovan
  *   - Search result distances and nearby facilities from one route search per start
  *   - Phones open on the 3D campus when no 2D / 3D choice is saved
  *
  * AI declaration: Claude was used as a support tool for writing and debugging code and for the comments.
  *
- * \date 2026-11-19
+ * \date 2026-11-30
  * \copyright 2026 DigiPen Institute of Technology Singapore. All rights reserved.
  */
 
@@ -52,13 +54,28 @@ import MapView from './MapView'
 import type { MapProps, Vertical } from './MapView'
 const Route3D = lazy(() => import('./Route3D')) // three.js only downloads when a route is shown
 
-type Screen = 'explore' | 'where' | 'find' | 'blocks' | 'levels' | 'qr' | 'routes' | 'guide' | 'paused' | 'arrived' | 'nearby' | 'nearroute'
+type Screen = 'explore' | 'where' | 'find' | 'blocks' | 'levels' | 'qr' | 'found' | 'saved' | 'savedplace' | 'settings' | 'routes' | 'guide' | 'paused' | 'arrived' | 'nearby' | 'nearroute'
+// every screen that sits on top of the map or a route: setting a new start clears them all
+const OVERLAYS: Screen[] = ['where', 'blocks', 'levels', 'qr', 'found', 'saved', 'savedplace', 'settings', 'routes', 'guide', 'paused', 'arrived', 'nearby', 'nearroute']
+// the bottom navigation (Explore / Saved / Settings) shows on these, and goes once a route is being planned or walked
+const TABBED: Screen[] = ['explore', 'saved', 'savedplace', 'settings']
 type Kind = 'toilet' | 'stairs' | 'lift'
 const TYPE_WORD: Partial<Record<Place['kind'], string>> = { food: 'Food', library: 'Library', lecture: 'Lecture theatres' }
 const KIND_NAME: Record<Kind, string> = { toilet: 'Toilets', stairs: 'Stairs', lift: 'Lifts' }
 
 // storage (can throw in private mode)
-const pref = { get: (k: string) => { try { return localStorage.getItem(k) } catch { return null } }, set: (k: string, v: string) => { try { localStorage.setItem(k, v) } catch { /* ignore */ } } }
+const pref = {
+  get: (k: string) => { try { return localStorage.getItem(k) } catch { return null } },
+  set: (k: string, v: string) => { try { localStorage.setItem(k, v) } catch { /* ignore */ } },
+  del: (k: string) => { try { localStorage.removeItem(k) } catch { /* ignore */ } },
+}
+// Settings that live outside React (the sound and buzz helpers are called from anywhere). The Settings sheet updates
+// these and the saved copy together.
+let soundOn = pref.get('wayforge.sound') !== '0'
+let buzzOn = pref.get('wayforge.haptics') !== '0'
+const canBuzz = typeof navigator !== 'undefined' && 'vibrate' in navigator
+const buzz = (ms: number) => { if (!buzzOn) return; try { navigator.vibrate?.(ms) } catch { /* ignore */ } }
+
 // Sound, used sparingly (phone test: the clicks were too loud and too often): a quiet click on the trip buttons only
 // (next step, pause, end trip), a soft sound on starting a route and a chime on arriving. No other taps click.
 // Web Audio instead of <audio>: iPhone Safari ignores <audio>.volume (so every click
@@ -106,6 +123,7 @@ if (typeof window !== 'undefined') {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && actx && actx.state !== 'running') void actx.resume().catch(() => {}) })
 }
 const sound = (name: Sfx, volume: number) => {
+  if (!soundOn) return
   try {
     const ctx = audioCtx()
     // no Web Audio at all, or the file would not decode: a plain <audio> instead, so there is still a sound
@@ -125,8 +143,35 @@ const sound = (name: Sfx, volume: number) => {
 // near -29 dBFS - a 22 ms click that quiet could not be heard at all.
 const TAP = 0.8, SOFT = 0.6, ARRIVE = 0.5
 const PAGE = 30
-type Detector = { detect: (v: HTMLVideoElement) => Promise<{ rawValue: string }[]> }
-const qrSupported = typeof window !== 'undefined' && 'BarcodeDetector' in window && !!navigator.mediaDevices?.getUserMedia
+
+// ---------- QR checkpoints ----------
+// One reader for the camera and for photos: the browser's own BarcodeDetector where it reads QR codes (Chrome on
+// Android, Chrome on a Mac), else jsQR, downloaded only when it's needed (iPhone Safari, Firefox, Windows). Before,
+// the scan option only showed where BarcodeDetector existed, so iPhones never saw it.
+type QrSrc = HTMLVideoElement | ImageBitmap
+type QrRead = (src: QrSrc, w: number, h: number, thorough?: boolean) => Promise<string | null>
+type DetectorCtor = { new (o: { formats: string[] }): { detect: (s: QrSrc) => Promise<{ rawValue: string }[]> }; getSupportedFormats?: () => Promise<string[]> }
+const canCamera = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia
+let readerP: Promise<QrRead> | null = null
+const qrReader = (): Promise<QrRead> => readerP ??= (async (): Promise<QrRead> => {
+  const BD = (window as unknown as { BarcodeDetector?: DetectorCtor }).BarcodeDetector
+  try {
+    if (BD && (!BD.getSupportedFormats || (await BD.getSupportedFormats()).includes('qr_code'))) {
+      const det = new BD({ formats: ['qr_code'] })
+      return async src => (await det.detect(src))[0]?.rawValue ?? null
+    }
+  } catch { /* no usable detector: jsQR below */ }
+  const { default: jsQR } = await import('jsqr')
+  const cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true })!
+  return async (src, w, h, thorough) => {
+    // a camera frame is read small and fast; a photo is read bigger and also as a negative (light code on dark)
+    const k = Math.min(1, (thorough ? 1400 : 720) / Math.max(w, h))
+    cv.width = Math.round(w * k); cv.height = Math.round(h * k)
+    cx.drawImage(src, 0, 0, cv.width, cv.height)
+    const img = cx.getImageData(0, 0, cv.width, cv.height)
+    return jsQR(img.data, img.width, img.height, { inversionAttempts: thorough ? 'attemptBoth' : 'dontInvert' })?.data ?? null
+  }
+})().catch(e => { readerP = null; throw e }) // a failed download can be tried again
 
 // ---------- icons ----------
 const ic = { className: 'ico', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true }
@@ -139,6 +184,13 @@ const PinIcon = () => <svg {...ic}><path d="M12 21s-6.5-5.8-6.5-11A6.5 6.5 0 0 1
 const CloseIcon = () => <svg {...ic} strokeWidth={2.2}><path d="m7 7 10 10M17 7 7 17" /></svg>
 const Caret = () => <svg viewBox="0 0 24 24" className="caret" aria-hidden><path d="M7 10l5 5 5-5z" fill="currentColor" /></svg>
 const SwapIcon = () => <svg {...ic} strokeWidth={2.2}><path d="M7 4v14m0 0-3-3m3 3 3-3M17 20V6m0 0-3 3m3-3 3 3" /></svg>
+const QrIcon = () => <svg {...ic}><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3" /><rect x="8.5" y="8.5" width="7" height="7" rx="1" /></svg>
+const ExploreIcon = () => <svg {...ic}><path d="M12 3 5 20l7-4 7 4-7-17z" /></svg>
+const SavedIcon = ({ on }: { on?: boolean }) => <svg {...ic} fill={on ? 'currentColor' : 'none'}><path d="M6.5 3.5h11a1 1 0 0 1 1 1V21l-6.5-4.5L5.5 21V4.5a1 1 0 0 1 1-1z" /></svg>
+const GearIcon = () => <svg {...ic}><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>
+const CheckIcon = () => <svg {...ic} strokeWidth={2.6}><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>
+const CamOffIcon = () => <svg {...ic}><path d="M3 3l18 18M9.5 5H15l2 3h3a1 1 0 0 1 1 1v8.5M17 19H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1h3" /><path d="M10 10.5a3.5 3.5 0 0 0 4.8 4.8" /></svg>
+const TorchIcon = () => <svg {...ic}><path d="M8 3h8v4l-2 3v10a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V10L8 7V3zM8 7h8" /><path d="M12 13v2" /></svg>
 const stepIcon = (s: Step) => s.turn === 'left' ? <TurnL /> : s.turn === 'right' ? <TurnR /> : s.turn === 'arrive' ? <PinIcon /> : <Up />
 
 // sheet / card heading: big title, grey line under it, round x on the right
@@ -147,35 +199,92 @@ function Head({ title, sub, onClose, closeLabel = 'Close' }: { title: string; su
 }
 
 // grey place row (pink when it's the chosen one)
-function Item({ title, sub, sel, dim, onClick, id, option }: { title: string; sub: string; sel?: boolean; dim?: boolean; onClick?: () => void; id?: string; option?: boolean }) {
-  return <button className={`sx-item${sel ? ' sel' : ''}${dim ? ' dim' : ''}`} id={id} role={option ? 'option' : undefined} aria-selected={option ? !!sel : undefined} aria-pressed={option ? undefined : !!sel} tabIndex={option ? -1 : undefined} onClick={onClick} disabled={!onClick}><b>{title}</b><small>{sub}</small></button>
+function Item({ title, sub, sel, dim, onClick, id, option, tag }: { title: string; sub: string; sel?: boolean; dim?: boolean; onClick?: () => void; id?: string; option?: boolean; tag?: string }) {
+  return <button className={`sx-item${sel ? ' sel' : ''}${dim ? ' dim' : ''}${tag ? ' tagged' : ''}`} id={id} role={option ? 'option' : undefined} aria-selected={option ? !!sel : undefined} aria-pressed={option ? undefined : !!sel} tabIndex={option ? -1 : undefined} onClick={onClick} disabled={!onClick}><b>{title}</b><small>{sub}</small>{tag && <em className="sx-tag">{tag}</em>}</button>
 }
 
-// camera + BarcodeDetector (Chrome on Android); the QR option only shows where it can work
-function QrScanner({ onCode }: { onCode: (text: string) => string | null }) {
+// a settings row with an on / off switch (the whole row is the switch)
+function Toggle({ title, sub, on, onChange, disabled }: { title: string; sub?: string; on: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
+  return <button className="sx-set" role="switch" aria-checked={on} onClick={() => onChange(!on)} disabled={disabled}>
+    <span className="sx-set-txt"><b>{title}</b>{sub && <small>{sub}</small>}</span><i className="sx-switch" aria-hidden />
+  </button>
+}
+
+// two side-by-side choices (Preferences): the chosen one is outlined in red with a tick
+function Choice<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { v: T; title: string; sub: string }[]; onChange: (v: T) => void }) {
+  return <div className="sx-choice" role="radiogroup" aria-label={label}>
+    {options.map(o => <button key={o.v} role="radio" aria-checked={value === o.v} className={value === o.v ? 'on' : ''} onClick={() => onChange(o.v)}>
+      <span className="sx-choice-tick" aria-hidden>{value === o.v && <CheckIcon />}</span><b>{o.title}</b><small>{o.sub}</small>
+    </button>)}
+  </div>
+}
+
+// a photo of the sign, for when the camera can't be used: read with the same reader as the camera
+const readPhoto = async (f: File): Promise<string | null> => {
+  const bmp = await createImageBitmap(f)
+  try { return await (await qrReader())(bmp, bmp.width, bmp.height, true) } finally { bmp.close() }
+}
+
+// The live camera: frame, a red line sweeping it, the torch where the camera has one. onCode returns an error to show
+// (a QR that isn't a checkpoint here), or null when the code was taken (the screen moves on and this unmounts).
+// onFail: the camera can't be used (access refused, no camera, not https) - the screen shows its help instead.
+function QrScanner({ onCode, onFail }: { onCode: (text: string) => string | null; onFail: (why: 'denied' | 'none') => void }) {
   const video = useRef<HTMLVideoElement>(null)
-  const [msg, setMsg] = useState('Starting the camera…')
-  // eslint-disable-next-line react-hooks/refs -- latest-value ref / one-off sync, intentional
+  const track = useRef<MediaStreamTrack | null>(null)
+  const [live, setLive] = useState(false)
+  const [msg, setMsg] = useState<string | null>(null)
+  const [torch, setTorch] = useState<boolean | null>(null) // null: this camera has no torch
+  // eslint-disable-next-line react-hooks/refs -- latest-value refs, intentional
   const cb = useRef(onCode); cb.current = onCode
+  // eslint-disable-next-line react-hooks/refs -- latest-value refs, intentional
+  const fail = useRef(onFail); fail.current = onFail
+  const lastBad = useRef('') // the same wrong code is read every frame: say so once, not 5 times a second
   useEffect(() => {
+    if (!canCamera) { fail.current('none'); return }
     let stream: MediaStream | null = null, timer = 0, stop = false
-    const W = window as unknown as { BarcodeDetector: new (o: { formats: string[] }) => Detector }
-    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false }).then(s => {
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }).then(async s => {
       if (stop) { s.getTracks().forEach(t => t.stop()); return }
       stream = s
-      const v = video.current!; v.srcObject = s; void v.play()
-      setMsg('Keep the checkpoint code inside the frame')
-      const det = new W.BarcodeDetector({ formats: ['qr_code'] })
+      const t = s.getVideoTracks()[0]
+      track.current = t ?? null
+      try { if ((t?.getCapabilities?.() as { torch?: boolean } | undefined)?.torch) setTorch(false) } catch { /* no torch */ }
+      const v = video.current!
+      v.srcObject = s
+      await v.play().catch(() => {})
+      setLive(true)
+      let read: QrRead
+      try { read = await qrReader() } catch { setMsg("The scanner didn't load. Check your connection."); return }
       const tick = async () => {
         if (stop) return
-        try { const r = await det.detect(v); if (r[0]) { const err = cb.current(r[0].rawValue); if (err) setMsg(err); else return } } catch { /* frame not ready */ }
-        timer = window.setTimeout(tick, 250)
+        if (v.readyState >= 2 && v.videoWidth) {
+          try {
+            const text = await read(v, v.videoWidth, v.videoHeight)
+            if (stop) return
+            if (text && text !== lastBad.current) {
+              const err = cb.current(text)
+              if (!err) return
+              lastBad.current = text; setMsg(err); buzz(15)
+            }
+          } catch { /* frame not ready */ }
+        }
+        timer = window.setTimeout(tick, 180)
       }
       void tick()
-    }).catch(() => setMsg('Camera not available. Allow camera access, or pick a room instead.'))
-    return () => { stop = true; clearTimeout(timer); stream?.getTracks().forEach(t => t.stop()) }
+    }).catch((e: unknown) => fail.current(e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'SecurityError') ? 'denied' : 'none'))
+    return () => { stop = true; clearTimeout(timer); stream?.getTracks().forEach(t => t.stop()); track.current = null }
   }, [])
-  return <div className="sx-qr"><video ref={video} playsInline muted /><span className="sx-qr-frame" /><p aria-live="polite">{msg}</p></div>
+  const flip = () => {
+    const t = track.current
+    if (!t || torch === null) return
+    t.applyConstraints({ advanced: [{ torch: !torch } as MediaTrackConstraintSet] }).then(() => setTorch(!torch)).catch(() => setTorch(null))
+  }
+  return <div className="sx-cam">
+    <video ref={video} playsInline muted aria-hidden />
+    <span className="sx-cam-frame" aria-hidden>{live && <i />}</span>
+    {!live && <span className="sx-spin" aria-hidden />}
+    <p className={`sx-cam-msg${msg ? ' bad' : ''}`} role="status" aria-live="polite">{msg ?? (live ? 'Keep the code inside the frame' : 'Starting the camera…')}</p>
+    {torch !== null && <button className="sx-cam-torch" onClick={flip} aria-pressed={torch} aria-label={torch ? 'Turn the torch off' : 'Turn the torch on'}><TorchIcon /></button>}
+  </div>
 }
 
 type Near = { kind: Kind; node: string; title: string; level: number; metres: number; route: Route; place?: Place }
@@ -211,6 +320,27 @@ export default function App() {
   const [previewOpen, setPreviewOpen] = useState(false) // the full step list under the route preview
   const [tripOpen, setTripOpen] = useState(false) // the compact trip summary expanded while walking
   const [openGroups, setOpenGroups] = useState<string[]>([]) // expanded groups of same-named places
+  // QR location (Wayforge_SIT qrEntry / qrDetected / qrConfirmed / qrBlocked)
+  const [found, setFound] = useState<Place | null>(null) // the place a scanned sign names, waiting for "Use as current location"
+  const [camFail, setCamFail] = useState<'denied' | 'none' | 'help' | null>(null) // why the camera can't be used: its help replaces the scanner
+  const [scanKey, setScanKey] = useState(0) // "Try scanning again" starts the camera afresh
+  const [photoMsg, setPhotoMsg] = useState('')
+  const photoRef = useRef<HTMLInputElement>(null) // "Use a photo of the sign" (no camera)
+  const [updated, setUpdated] = useState(false) // "Current location updated" on the map after a scan
+  // Saved places (Wayforge_SIT saved*)
+  const [viewing, setViewing] = useState<Place | null>(null) // the saved place opened from the list
+  const [removing, setRemoving] = useState<Place | null>(null) // "Remove … ?" asked
+  const [undo, setUndo] = useState<{ place: Place; at: number } | null>(null) // "… removed · Undo"
+  const [toast, setToast] = useState<{ text: string; place: Place } | null>(null) // "Place saved" with a way to the list
+  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 4000); return () => clearTimeout(t) }, [toast])
+  // preferences that aren't in the design but users asked for during testing; saved on this device
+  const [sfx, setSfxState] = useState(soundOn)
+  const setSfx = (v: boolean) => { soundOn = v; setSfxState(v); pref.set('wayforge.sound', v ? '1' : '0'); if (v) sound('tap', TAP) }
+  const [haptics, setHapticsState] = useState(buzzOn)
+  const setHaptics = (v: boolean) => { buzzOn = v; setHapticsState(v); pref.set('wayforge.haptics', v ? '1' : '0'); buzz(30) }
+  const [awake, setAwakeState] = useState(pref.get('wayforge.wake') !== '0') // keep the screen on while navigating
+  const setAwake = (v: boolean) => { setAwakeState(v); pref.set('wayforge.wake', v ? '1' : '0') }
+  const [, bump] = useState(0) // redraw after a stored list (saved places, recent starts) changes
   const [dq, setDq] = useState('')
   useEffect(() => { const t = setTimeout(() => setDq(query), 250); return () => clearTimeout(t) }, [query])
   const readVp = () => {
@@ -255,13 +385,14 @@ export default function App() {
   const picking = ['where', 'find', 'blocks', 'levels'].includes(screen)
   useEffect(() => {
     if (!guiding) return
+    buzz(40)
+    if (!awake) return
     let lock: { release: () => Promise<void> } | null = null
     const nav = navigator as Navigator & { wakeLock?: { request: (t: 'screen') => Promise<{ release: () => Promise<void> }> } }
     const ask = () => { if (document.visibilityState === 'visible') nav.wakeLock?.request('screen').then(l => { lock = l }).catch(() => {}) }
     ask(); document.addEventListener('visibilitychange', ask)
-    try { navigator.vibrate?.(40) } catch { /* ignore */ }
     return () => { document.removeEventListener('visibilitychange', ask); void lock?.release().catch(() => {}) }
-  }, [guiding])
+  }, [guiding, awake])
   useLayoutEffect(() => {
     const f = () => setVp(readVp())
     window.addEventListener('resize', f); return () => window.removeEventListener('resize', f)
@@ -310,13 +441,17 @@ export default function App() {
     if (!P || restored.current) return
     restored.current = true
     const q = new URLSearchParams(window.location.search)
-    const to = findPlace(q.get('to')), from = findPlace(q.get('from') ?? q.get('at'))
+    // ?at=<code> is a checkpoint link: the QR sign scanned with the phone's own camera app opens the site at that
+    // place, and it is confirmed like an in-app scan
+    const at = findPlace(q.get('at'))
+    const to = findPlace(q.get('to')), from = findPlace(q.get('from'))
     const step = Number(q.get('step') ?? 0)
     /* eslint-disable react-hooks/set-state-in-effect -- one-off: restore the place from the address */
     if (q.get('sf') === '1') setChoice('stepfree')
     if (from) { setStart(from); setFloor(from.level); setBlock(from.block) }
-    if (to) { setDest(to); setFloor(to.level) }
-    if (to && from) { setStack(step > 0 ? ['explore', 'routes', 'guide'] : ['explore', 'routes']); setLegIdx(Math.max(0, step - 1)) }
+    if (to) { setDest(to); if (!at) setFloor(to.level) }
+    if (at) { setFound(at); setFloor(at.level); setStack(['explore', 'found']) }
+    else if (to && from) { setStack(step > 0 ? ['explore', 'routes', 'guide'] : ['explore', 'routes']); setLegIdx(Math.max(0, step - 1)) }
     else if (to) setStack(['explore', 'where'])
     /* eslint-enable react-hooks/set-state-in-effect */
   }, [P, findPlace])
@@ -413,7 +548,16 @@ export default function App() {
   const vname = (id: string) => P.vnames.get(id) ?? P.byNode.get(id)?.title ?? node(id).label
   const recentKey = `wayforge.recent.${b.id}`
   const recent = (() => { try { return (JSON.parse(pref.get(recentKey) ?? '[]') as string[]).map(id => P.visible.find(p => p.id === id)).filter((p): p is Place => !!p) } catch { return [] } })()
+  // saved places and the last few starts, per building, on this device
+  const readIds = <T,>(k: string): T[] => { try { const v = JSON.parse(pref.get(k) ?? '[]'); return Array.isArray(v) ? v as T[] : [] } catch { return [] } }
+  const savedKey = `wayforge.saved.${b.id}`, startsKey = `wayforge.starts.${b.id}`
+  const savedList = readIds<string>(savedKey).map(id => P.byId.get(id)).filter((p): p is Place => !!p)
+  const isSaved = (p: Place | null) => !!p && savedList.some(x => x.id === p.id)
+  const writeSaved = (ids: string[]) => { pref.set(savedKey, JSON.stringify(ids)); bump(n => n + 1) }
+  const recentStarts = readIds<{ id: string; qr?: boolean }>(startsKey).flatMap(r => { const place = P.byId.get(r.id); return place ? [{ place, qr: !!r.qr }] : [] })
+  const addStart = (p: Place, qr: boolean) => pref.set(startsKey, JSON.stringify([{ id: p.id, qr }, ...recentStarts.filter(r => r.place.id !== p.id).map(r => ({ id: r.place.id, qr: r.qr }))].slice(0, 3)))
   const addRecent = (p: Place) => pref.set(recentKey, JSON.stringify([p.id, ...recent.map(x => x.id).filter(id => id !== p.id)].slice(0, 3)))
+  const placeLine = (p: Place) => [p.code, hasBlocks && p.block ? blockName(p.block) : '', L(p.level)].filter(Boolean).join(' · ')
   const levelsIn = (bl: string) => b.levels.map((_, i) => i).filter(i => !bl || P.visible.some(p => p.block === bl && p.level === i))
   // A building tapped in the campus view: same as picking it in the block list - if it has no floor at the level
   // being looked at (a 4-storey block seen from Level 6), show its lowest floor, or the map shows nothing there.
@@ -460,13 +604,14 @@ export default function App() {
   const go = (s: Screen) => setStack(st => [...st, s])
   const back = () => {
     if (asking) { setAsking(false); return }
+    if (removing) { setRemoving(null); return }
     if (stack.length <= 1) return
     if (pushed.current > 0) window.history.back() // the popstate handler steps back (so phone Back and the x agree)
     else setStack(st => st.slice(0, -1))
   }
   // eslint-disable-next-line react-hooks/refs -- latest-value ref / one-off sync, intentional
   backRef.current = back
-  const home = () => { setNear(null); setNearKind(null); setNearList([]); setHiKind(null); setStack(['explore']) }
+  const home = () => { setUpdated(false); setNear(null); setNearKind(null); setNearList([]); setHiKind(null); setStack(['explore']) }
 
   const picked = routes ? (routes.same ? routes.shortest : routes[choice] ?? null) : null
   // Walking distance for the result rows, from the confirmed start along the route graph - not a straight line.
@@ -603,16 +748,28 @@ export default function App() {
     const list = nearestList(kind, from)
     const n = list[0] ?? null
     setNearList(list); setNear(n); setNearKind(kind); setFloor(n ? n.level : from.level)
-    setStack(st => [...st.filter(s => !['nearby', 'nearroute', 'where', 'blocks', 'levels', 'qr'].includes(s)), 'nearby'])
+    setStack(st => [...st.filter(s => !['nearby', 'nearroute', 'where', 'blocks', 'levels', 'qr', 'pickmap', 'here', 'lost', 'settings'].includes(s)), 'nearby'])
   }
   // tapping a room commits it: start -> back to the map (or the route / the guide), destination -> the route preview
-  const setFrom = (p: Place) => {
-    setStart(p); setLegIdx(0); setFloor(p.level); setConfirmed(true); setAsking(false); setTripOpen(false)
+  const rootOf = (st: Screen[]): Screen[] => { const base = st.filter(s => !OVERLAYS.includes(s)); return base.length ? base : ['explore'] }
+  // after the start is set: the nearest facility asked for, the route preview, or back to the map
+  const afterStart = (p: Place) => {
     if (nearKind && !dest) { showNearby(nearKind, p); return }
-    setStack(st => { const base = st.filter(s => !['where', 'blocks', 'levels', 'qr', 'routes', 'guide', 'paused', 'arrived', 'nearby', 'nearroute'].includes(s)); const root: Screen[] = base.length ? base : ['explore']; return dest ? [...root, 'routes'] : root })
+    setStack(st => (dest ? [...rootOf(st), 'routes'] : rootOf(st)))
+  }
+  const takeStart = (p: Place, qr = false) => { setStart(p); setLegIdx(0); setFloor(p.level); if (p.block) setBlock(p.block); setConfirmed(true); setAsking(false); setTripOpen(false); setUpdated(false); addStart(p, qr) }
+  const setFrom = (p: Place) => { takeStart(p); afterStart(p) }
+  // "Use as current location": the place the sign names. With somewhere to go, the route is worked out again from here
+  // ("Changing your start recalculates the route"); otherwise the map says the location was updated
+  const useFound = () => {
+    if (!found) return
+    const p = found
+    takeStart(p, true); setFound(null)
+    if (dest || nearKind) { afterStart(p); return }
+    setUpdated(true); setStack(st => rootOf(st))
   }
   const setTo = (p: Place) => {
-    setDest(p); setQuery(''); addRecent(p); setFloor(p.level); setNear(null); setNearKind(null); setLegIdx(0); setTripOpen(false)
+    setDest(p); setQuery(''); addRecent(p); setFloor(p.level); setNear(null); setNearKind(null); setLegIdx(0); setTripOpen(false); setUpdated(false)
     if (!start) { setStack(st => [...st.filter(s => !['find', 'blocks', 'levels', 'routes', 'guide', 'paused', 'nearby', 'nearroute'].includes(s)), 'where']); return }
     setStack(st => [...st.filter(s => !['find', 'blocks', 'levels', 'routes', 'guide', 'paused', 'nearby', 'nearroute'].includes(s)), 'routes'])
   }
@@ -628,7 +785,7 @@ export default function App() {
     if (!start || !dest) return
     const a = start, z = dest
     setStart(z); setDest(a); setLegIdx(0); setConfirmed(false); setAsking(false); setPreviewOpen(false); setFloor(z.level)
-    setStack(st => [...st.filter(s => !['where', 'find', 'blocks', 'levels', 'qr', 'guide', 'arrived', 'nearby', 'nearroute'].includes(s)), 'routes'])
+    setStack(st => [...st.filter(s => !['where', 'find', 'blocks', 'levels', 'qr', 'found', 'saved', 'savedplace', 'settings', 'guide', 'arrived', 'nearby', 'nearroute'].includes(s)), 'routes'])
   }
   const startGuide = () => { setLegIdx(0); setTurnsOpen(false); setTripOpen(false); sound('screen', SOFT); go('guide') }
   const pauseTrip = () => { sound('tap', TAP); setTurnsOpen(false); setTripOpen(false); setStack(st => [...st.filter(s => s !== 'guide'), 'paused']) }
@@ -637,14 +794,61 @@ export default function App() {
   const finish = () => { if (dest) { setStart(dest); setFloor(dest.level); setBlock(dest.block) } setDest(null); setConfirmed(false); setStack(['explore']) }
   const endRoute = () => { sound('tap', TAP); setAsking(false); setStack(st => st.filter(s => s !== 'guide' && s !== 'paused')) }
   const pickOption = (c: 'shortest' | 'stepfree') => { setChoice(c); pref.set('wayforge.stepFree', c === 'stepfree' ? '1' : '0') }
+  // A checkpoint is a link to this site (…/?at=W1-01-12, so the phone's own camera app opens it too) or just the
+  // room code printed under the QR. A link made for another building is only refused when its code isn't here: a
+  // republished building gets a new id, and the printed signs should keep working.
   const fromQr = (text: string): string | null => {
-    let key: string | null = text.trim()
-    try { const u = new URL(key); key = u.searchParams.get('from') ?? u.searchParams.get('at') ?? u.searchParams.get('to') } catch { /* plain text code */ }
+    let key: string | null = text.trim(), other = false
+    try {
+      const u = new URL(key)
+      const bid = u.searchParams.get('b')
+      other = !!bid && bid !== b.id
+      key = u.searchParams.get('at') ?? u.searchParams.get('from') ?? u.searchParams.get('to')
+      if (!key) return "That QR code isn't a WayForge checkpoint."
+    } catch { /* a plain code */ }
     const p = findPlace(key)
-    if (!p) return "That isn't a WayForge checkpoint for this building. Try another code."
-    try { navigator.vibrate?.(30) } catch { /* ignore */ }
-    setFrom(p)
+    if (!p) return other ? 'That checkpoint is for another building.' : `No checkpoint "${key}" in ${b.name}. Check the code and try again.`
+    // the room the sign names is shown first ("Location found"), and only becomes the start once it's confirmed
+    buzz(30); setFound(p); setFloor(p.level); if (p.block) setBlock(p.block)
+    setStack(st => [...st.filter(s => s !== 'found'), 'found'])
     return null
+  }
+  // the scanner, fresh: from the map, the start picker, Preferences or "Scan another QR"
+  const openScan = () => { setCamFail(null); setPhotoMsg(''); setScanKey(k => k + 1); setStack(st => [...st.filter(s => s !== 'qr' && s !== 'found'), 'qr']) }
+  const photo = async (f: File | undefined) => {
+    if (!f) return
+    setPhotoMsg('Reading the photo…')
+    try {
+      const text = await readPhoto(f)
+      setPhotoMsg(text ? fromQr(text) ?? '' : 'No QR code in that photo. Get closer, with the whole sign in view.')
+    } catch { setPhotoMsg("Couldn't read that photo. Try another.") }
+    finally { if (photoRef.current) photoRef.current.value = '' }
+  }
+
+  // ---------- saved places ----------
+  const toggleSave = (p: Place) => {
+    if (isSaved(p)) { writeSaved(savedList.filter(x => x.id !== p.id).map(x => x.id)); setToast(null); return }
+    writeSaved([...savedList.map(x => x.id), p.id]); setToast({ text: `${p.title} is in your Saved places`, place: p }); buzz(15)
+  }
+  // removing asks first (Keep saved / Remove place); the list then offers Undo
+  const removeSaved = (p: Place) => {
+    const at = savedList.findIndex(x => x.id === p.id)
+    writeSaved(savedList.filter(x => x.id !== p.id).map(x => x.id))
+    setRemoving(null); setUndo({ place: p, at }); setViewing(null)
+    setStack(['explore', 'saved'])
+  }
+  const undoRemove = () => {
+    if (!undo) return
+    const ids = savedList.map(x => x.id).filter(id => id !== undo.place.id)
+    ids.splice(Math.max(0, Math.min(undo.at, ids.length)), 0, undo.place.id)
+    writeSaved(ids); setUndo(null)
+  }
+  const viewSaved = (p: Place) => { setViewing(p); setFloor(p.level); if (p.block) setBlock(p.block); setUndo(null); setStack(['explore', 'saved', 'savedplace']) }
+  // the bottom navigation
+  const tab = (t: 'explore' | 'saved' | 'settings') => {
+    setUndo(null); setRemoving(null); setToast(null)
+    if (t === 'explore') { home(); return }
+    setNear(null); setNearKind(null); setNearList([]); setHiKind(null); setStack(['explore', t])
   }
   const keys = (list: Place[], onPick: (p: Place) => void) => (e: React.KeyboardEvent) => {
     const n = Math.min(list.length, limit)
@@ -660,7 +864,9 @@ export default function App() {
   let top: ReactNode = null // under the search bar (chips, the dark instruction)
   let sheet: ReactNode = null // the card / sheet at the bottom (phones) or in the column (desktop)
   let tall = false // picker sheets: most of the screen on phones
-  let bar: 'trip' | 'campus' = 'campus'
+  let bar: 'trip' | 'campus' | 'none' = 'campus'
+  let page: ReactNode = null // Saved places / Preferences: a page over the map (phones) or in the column (desktop)
+  let overlay: ReactNode = null // the scanner: the whole screen on phones
   const chips = (on?: Kind) => <div className="sx-chips" role="group" aria-label="Nearby">{(['toilet', 'stairs', 'lift'] as Kind[]).map(k => <button key={k} className={on === k ? 'on' : ''} aria-pressed={on === k} onClick={() => toggleHi(k)}>{KIND_NAME[k]}</button>)}</div>
 
   // Handover 1: both endpoints live in one card, on the home screen and on the route preview. Dot = start,
@@ -686,7 +892,13 @@ export default function App() {
       // The status line sits with the trip card it talks about, not adrift at the bottom of the map, and it only
       // appears when it has something to add: the trip card already asks for a starting point.
       const note = hiKind ? `${hiHere} ${KIND_NAME[hiKind].toLowerCase()} on ${L(floor)}${hiHere ? '' : ' (none here)'}` : confirmed && start ? 'Starting point confirmed' : start ? `Last confirmed at ${start.title}` : ''
-      top = <>{chips(hiKind ?? undefined)}{note && <p className="sx-note">{note}</p>}</>
+      top = <>{chips(hiKind ?? undefined)}{note && !updated && <p className="sx-note">{note}</p>}</>
+      // after a scan (Wayforge_SIT qrConfirmed): the new location, and the scanner one tap away for the next sign
+      if (updated && start) sheet = <section className="sx-card" aria-label="Current location updated">
+        <Head title={'Current location updated'} sub={`${start.title} · ${placeLine(start)}`} onClose={() => setUpdated(false)} closeLabel="Dismiss" />
+        <button className="sx-btn ink sx-ibtn" onClick={openScan}><QrIcon />Scan QR · set current location</button>
+        <p className="sx-note sx-inline">Use a WayForge QR sign near you.</p>
+      </section>
     } break
 
     case 'where': case 'find': {
@@ -734,20 +946,26 @@ export default function App() {
         {typing
           ? <div className="sx-head sx-head-sm"><div><h2>{isFrom ? 'Where are you?' : 'Where to?'}</h2></div><button className="sx-x" onClick={back} aria-label="Close"><CloseIcon /></button></div>
           : <Head title={isFrom ? 'Where are you?' : 'Where to?'} sub={'Pick a room. Building and level are remembered.'} onClose={back} />}
-        {!typing && <div className="sx-filters">
-          {hasBlocks && <button onClick={() => go('blocks')} aria-label={`Building: ${block ? blockName(block) : 'all'}. Change`}>{block ? blockName(block) : 'All buildings'}<Caret /></button>}
-          <button onClick={() => go('levels')} aria-label={`Level: ${L(floor)}. Change`}>{L(floor)}<Caret /></button>
-        </div>}
         <label className="sx-search"><SearchIcon />
-          <input value={query} onChange={e => setQuery(e.target.value)} onKeyDown={keys(flat, pick)} placeholder="Search rooms, codes or facilities" aria-label="Search rooms"
-            role="combobox" aria-expanded={typing && rows.length > 0} aria-controls="results" aria-autocomplete="list" aria-activedescendant={typing && list.length ? `opt-${hi}` : undefined} enterKeyHint="go" autoFocus />
+          <input value={query} onChange={e => setQuery(e.target.value)} onKeyDown={keys(flat, pick)} placeholder={isFrom ? 'Search your starting point' : 'Search rooms, codes or facilities'} aria-label={isFrom ? 'Search your starting point' : 'Search rooms'}
+            role="combobox" aria-expanded={typing && rows.length > 0} aria-controls="results" aria-autocomplete="list" aria-activedescendant={typing && list.length ? `opt-${hi}` : undefined} enterKeyHint="go" autoFocus={!isFrom || desktop} />
           {query && <button className="sx-clear" onClick={() => setQuery('')} aria-label="Clear search"><CloseIcon /></button>}
         </label>
-        {isFrom && qrSupported && !typing && <button className="sx-link" onClick={() => go('qr')}>Scan a QR checkpoint instead</button>}
+        {!typing && <div className="sx-filters">
+          {hasBlocks && <button onClick={() => go('blocks')} aria-label={`Building: ${block ? blockName(block) : 'all'}. Change`}>{block ? `Block · ${block}` : 'All blocks'}<Caret /></button>}
+          <button onClick={() => go('levels')} aria-label={`Level: ${L(floor)}. Change`}>{L(floor)}<Caret /></button>
+        </div>}
+        {/* the camera, one tap from the start picker (Wayforge_SIT qrEntry) */}
+        {isFrom && !typing && <button className="sx-btn ink sx-ibtn" onClick={openScan}><QrIcon />Scan QR · set current location</button>}
         <div className="sx-list scroll" role={typing ? 'listbox' : undefined} id="results" aria-label={typing ? 'Results' : undefined}>
+          {isFrom && !typing && !!recentStarts.length && <>
+            <span className="sx-sect">Recent start</span>
+            {recentStarts.map(r => <Item key={`s-${r.place.id}`} title={r.place.title} sub={placeLine(r.place)} tag={r.qr ? 'QR' : undefined} sel={start?.id === r.place.id} onClick={() => pick(r.place)} />)}
+          </>}
           <span className="sx-sect" role="status" aria-live="polite">{typing ? `${list.length} result${list.length === 1 ? '' : 's'}` : `${hasBlocks && block ? `${block} · ` : ''}${L(floor)} · ${here.length} place${here.length === 1 ? '' : 's'}`}</span>
-          {!typing && cur && (cur.level !== floor || (hasBlocks && !!block && cur.block !== block)) && <Item title={`${cur.title} · ${L(cur.level)}`} sub={isFrom ? 'Current start' : 'Current destination'} sel onClick={() => pick(cur)} />}
-          {!typing && shortcuts.map(p => <Item key={`r-${p.id}`} title={`${p.title} · ${L(p.level)}`} sub="Recent destination · skip filters" onClick={() => pick(p)} />)}
+          {!typing && cur && !(isFrom && recentStarts.some(r => r.place.id === cur.id)) && (cur.level !== floor || (hasBlocks && !!block && cur.block !== block)) && <Item title={`${cur.title} · ${L(cur.level)}`} sub={isFrom ? 'Current start' : 'Current destination'} sel onClick={() => pick(cur)} />}
+          {!isFrom && !typing && savedList.filter(p => p.id !== dest?.id).map(p => <Item key={`v-${p.id}`} title={`${p.title} · ${L(p.level)}`} sub="Saved place" tag="Saved" onClick={() => pick(p)} />)}
+          {!typing && shortcuts.filter(p => !isSaved(p)).map(p => <Item key={`r-${p.id}`} title={`${p.title} · ${L(p.level)}`} sub="Recent destination · skip filters" onClick={() => pick(p)} />)}
           {shown.map((r, i) => 'place' in r
             ? <Item key={r.place.id} id={typing ? `opt-${i}` : undefined} option={typing} title={r.place.title} sub={subOf(r.place)} sel={cur?.id === r.place.id || (typing && i === hi)} dim={!!mark(r.place)} onClick={() => pick(r.place)} />
             : <div key={r.group} className="sx-group">
@@ -766,7 +984,7 @@ export default function App() {
           </div>}
           {!typing && !here.length && <p className="sx-empty">No places on this level. Choose another level.</p>}
         </div>
-        <p className="sx-hint">{isFrom ? (nearKind && !dest ? `Tap a place to find the nearest ${KIND_NAME[nearKind].toLowerCase()}.` : dest ? 'Tap a place to preview your route.' : 'Tap a place to set your start.') : 'Tap a place to preview your route.'}</p>
+        <p className="sx-hint">{isFrom ? (nearKind && !dest ? `Tap a place to find the nearest ${KIND_NAME[nearKind].toLowerCase()}.` : dest ? 'Changing your start recalculates the route.' : 'Tap a place to set your start.') : 'Tap a place to preview your route.'}</p>
       </>
     } break
 
@@ -795,12 +1013,110 @@ export default function App() {
     } break
 
     case 'qr': {
-      tall = true
-      sheet = <>
-        <Head title={'Scan a checkpoint'} sub={'Find a WayForge QR sign nearby.'} onClose={back} />
-        <QrScanner onCode={fromQr} />
-        <p className="sx-hint">We'll set that place as your start.</p>
-      </>
+      // Wayforge_SIT qrEntry: the camera fills the screen, the ways out sit in a card at the bottom. When the camera
+      // can't be used (qrBlocked) its help replaces the scanner, with a photo of the sign as a way that needs no camera.
+      bar = 'none'
+      overlay = camFail
+        ? <section className="sx-scan help" aria-labelledby="scan-t">
+          <div className="sx-scan-help">
+            <span className="sx-ok-badge" aria-hidden><CamOffIcon /></span>
+            <h1 id="scan-t">Can't use the camera</h1>
+            <p>{camFail === 'denied' ? 'Camera access is off for this site. Allow it in your browser settings, then try again.' : camFail === 'none' ? "This browser can't open the camera here." : 'Allow camera access in your browser settings, then try again.'} You can also choose your location manually.</p>
+            <button className="sx-btn red" onClick={openScan}>Try scanning again</button>
+            <button className="sx-btn grey" onClick={() => openPicker('where')}>Choose location manually</button>
+            <button className="sx-btn plain" onClick={() => photoRef.current?.click()}>Use a photo of the sign</button>
+            {photoMsg && <p className="sx-red" role="status">{photoMsg}</p>}
+            <button className="sx-btn plain" onClick={home}>Back to map</button>
+          </div>
+          <input ref={photoRef} className="sx-sr" type="file" accept="image/*" capture="environment" tabIndex={-1} aria-hidden onChange={e => void photo(e.target.files?.[0])} />
+        </section>
+        : <section className="sx-scan" aria-labelledby="scan-t">
+          <QrScanner key={scanKey} onCode={fromQr} onFail={setCamFail} />
+          <div className="sx-scan-head"><h1 id="scan-t">Scan your location</h1><p>Point your camera at a WayForge QR sign.</p></div>
+          <div className="sx-scan-card">
+            <p>The room and floor will be detected from the sign.</p>
+            <button className="sx-btn grey" onClick={() => openPicker('where')}>Enter location manually</button>
+            <button className="sx-btn grey" onClick={() => setCamFail('help')}>Camera not working?</button>
+            <button className="sx-btn plain" onClick={back}>Cancel</button>
+          </div>
+        </section>
+    } break
+
+    case 'found': {
+      // Wayforge_SIT qrDetected: what the sign says, shown on the map, before it becomes the start
+      bar = 'none'
+      if (stack[stack.length - 2] === 'qr') top = <button className="sx-backpill" onClick={back}><Caret />Back to scanner</button>
+      if (found) map = { building: b, floor: found.level, pin: { node: found.node, label: found.title }, focus: [found.node] }
+      sheet = found && <section className="sx-card" aria-label="Location found">
+        <span className="sx-eyebrow">Location found</span>
+        <div className="sx-found"><h1>{found.title}</h1><p>{placeLine(found)}</p></div>
+        <p className="sx-note sx-inline">Check that the room and floor match the sign.</p>
+        <button className="sx-btn red" onClick={useFound}>Use as current location</button>
+        <button className="sx-btn plain" onClick={openScan}>Scan another QR</button>
+      </section>
+    } break
+
+    case 'saved': {
+      bar = 'none'
+      page = <section className="sx-page" aria-labelledby="saved-t">
+        <div className="sx-page-head"><h1 id="saved-t">Saved places</h1><p>Your familiar places, a tap away.</p></div>
+        {undo && <div className="sx-pcard sx-undo" role="status"><b>{undo.place.title} removed</b><button className="sx-btn grey sm" onClick={undoRemove}>Undo</button></div>}
+        {savedList.length
+          ? savedList.map(p => <article key={p.id} className="sx-pcard">
+            <div className="sx-pcard-t"><h2>{p.title}</h2><small>{placeLine(p)}{start?.id === p.id ? ' · You are here' : ''}</small></div>
+            <div className="sx-row"><button className="sx-btn grey" onClick={() => viewSaved(p)}>View place</button><button className="sx-btn plain" onClick={() => setRemoving(p)} aria-label={`Remove ${p.title}`}>Remove</button></div>
+          </article>)
+          : <article className="sx-pcard">
+            <div className="sx-pcard-t"><h2>Keep your usual places here</h2><small>Open a destination and tap the save button to add a shortcut.</small></div>
+            <button className="sx-btn red" onClick={() => openPicker('find')}>Find a place</button>
+          </article>}
+        {!!savedList.length && <button className="sx-btn ink" onClick={() => openPicker('find')}>Find a place to save</button>}
+      </section>
+    } break
+
+    case 'savedplace': {
+      // Wayforge_SIT savedDetail / savedSeminar: the place on the map, with directions, or "You're already here"
+      const p = viewing
+      const here = !!p && start?.id === p.id
+      if (p) map = { building: b, floor: p.level, pin: { node: p.node, label: p.title }, here: start && start.level === p.level ? start.node : null, focus: start && start.level === p.level && !here ? [start.node, p.node] : [p.node] }
+      sheet = p && <section className="sx-card" aria-label={p.title}>
+        <Head title={p.title} sub={placeLine(p)} onClose={back} closeLabel="Back to saved places" />
+        <div className="sx-tip"><b>{here ? "You're already here" : 'Saved to your places'}</b><p>{here ? 'This matches your confirmed starting point.' : start ? `Plan a route from ${start.title}.` : 'Plan a route from your current location.'}</p></div>
+        {here
+          ? <><button className="sx-btn red" onClick={home}>Explore map</button><button className="sx-btn plain" onClick={openScan}>Update current location by QR</button></>
+          : <><button className="sx-btn red" onClick={() => setTo(p)}>Get directions</button><button className="sx-btn plain" onClick={() => setRemoving(p)}>Remove from saved</button></>}
+      </section>
+    } break
+
+    case 'settings': {
+      // Wayforge_SIT settings*: route, map view and the start, then the device settings people asked for in testing
+      bar = 'none'
+      page = <section className="sx-page" aria-labelledby="pref-t">
+        <div className="sx-page-head"><h1 id="pref-t">Preferences</h1><p>Choose how you'd like to navigate.</p></div>
+        <article className="sx-pcard">
+          <h2>Preferred route</h2>
+          <Choice label="Preferred route" value={choice} onChange={pickOption} options={[{ v: 'shortest', title: 'Shortest', sub: 'Stairs if quicker' }, { v: 'stepfree', title: 'Step-free', sub: 'Lifts, no stairs' }]} />
+          <p className="sx-pnote">{choice === 'stepfree' ? 'Use lifts and avoid stairs.' : 'Use stairs when they make the route shorter.'}</p>
+        </article>
+        <article className="sx-pcard">
+          <h2>Default map view</h2>
+          <Choice label="Default map view" value={flat ? '2d' : '3d'} onChange={v => setFlat(v === '2d')} options={[{ v: '2d', title: '2D overview', sub: 'Floor plan' }, { v: '3d', title: '3D view', sub: 'Whole campus' }]} />
+          <p className="sx-pnote">Change the view any time on the map.</p>
+        </article>
+        <article className="sx-pcard">
+          <h2>Update your starting point</h2>
+          <p className="sx-pnote">{start ? <>Now: <b>{start.title}</b> · {placeLine(start)}</> : 'Not set yet. Directions start from the place you confirm.'}</p>
+          <button className="sx-btn ink sx-ibtn" onClick={openScan}><QrIcon />Scan a location QR</button>
+          <button className="sx-btn grey" onClick={() => openPicker('where')}>Choose location manually</button>
+        </article>
+        <article className="sx-pcard">
+          <h2>While navigating</h2>
+          <Toggle title="Keep the screen on" sub="The next step is there when you look" on={awake} onChange={setAwake} />
+          <Toggle title="Sounds" sub="A soft click per step, a chime on arrival" on={sfx} onChange={setSfx} />
+          <Toggle title="Vibration" sub={canBuzz ? 'A short buzz on starting and on scanning' : "This phone doesn't support vibration"} on={haptics && canBuzz} onChange={setHaptics} disabled={!canBuzz} />
+        </article>
+        <p className="sx-pfoot">Preferences saved automatically.</p>
+      </section>
     } break
 
     case 'routes': {
@@ -821,6 +1137,7 @@ export default function App() {
                 : <><button className={choice === 'shortest' ? 'on' : ''} aria-pressed={choice === 'shortest'} disabled={!s} onClick={() => pickOption('shortest')}>{optionBody(s, false)}</button>
                   <button className={choice === 'stepfree' ? 'on' : ''} aria-pressed={choice === 'stepfree'} disabled={!f} onClick={() => pickOption('stepfree')}>{optionBody(f, true)}</button></>}
             </div>}
+          {dest && <button className={`sx-x sx-save${isSaved(dest) ? ' on' : ''}`} onClick={() => toggleSave(dest)} aria-pressed={isSaved(dest)} aria-label={isSaved(dest) ? `${dest.title} is saved. Remove from saved` : `Save ${dest.title}`}><SavedIcon on={isSaved(dest)} /></button>}
           <button className="sx-x" onClick={home} aria-label="Close route"><CloseIcon /></button>
         </div>
         {/* a step-free route never quietly becomes a stairs route: if there is none, the app says so (handover 3) */}
@@ -888,6 +1205,7 @@ export default function App() {
           <button className="sx-btn grey" onClick={swapEnds} disabled={!start || !dest}>Navigate back</button>
           <button className="sx-btn red" onClick={finish}>Done ✓</button>
         </div>
+        {dest && <button className="sx-link" onClick={() => toggleSave(dest)} aria-pressed={isSaved(dest)}>{isSaved(dest) ? 'Saved ✓ · remove from saved' : 'Save this place'}</button>}
       </div>
     } break
 
@@ -941,6 +1259,8 @@ export default function App() {
   // Handover 6: a screen reader hears the things that happen without being asked - a route being worked out again,
   // a scan landing, arrival, and anything that failed.
   const liveMsg = screen === 'arrived' && dest ? `Arrived at ${dest.title}.`
+    : screen === 'found' && found ? `Location found: ${found.title}, ${L(found.level)}. Check it matches the sign.`
+    : screen === 'explore' && updated && start ? `Current location updated: ${start.title}.`
     : screen === 'paused' ? `Trip paused at step ${li + 1} of ${legs.length}.`
     : screen === 'routes' && picked ? `Route ready. ${optionLabel(picked, choice === 'stepfree')}.`
     : screen === 'routes' && start && dest ? 'No route between these places.'
@@ -973,13 +1293,28 @@ export default function App() {
     ? <div className="sx-r3d" style={desktop ? { left: padL } : { top: cover.t, bottom: cover.b }}>{threeD}</div>
     : <MapView {...map} pad={pad} names={P.names} topDown={map.topDown ?? flat} onTopDown={setFlat} onPick={['explore', 'where', 'find'].includes(screen) ? pickOnMap : undefined}
         onBlock={['explore', 'where', 'find'].includes(screen) ? tapBlock : undefined} />
-  const fixedFloor = guiding || screen === 'routes' || screen === 'arrived' || screen === 'nearby' || screen === 'nearroute'
+  const fixedFloor = guiding || screen === 'routes' || screen === 'arrived' || screen === 'nearby' || screen === 'nearroute' || screen === 'found' || screen === 'savedplace'
   const side = (
     <div className="sx-side" style={desktop ? undefined : { top: cover.t + 12 }}>
       {!show3d && <button className="sx-floor" onClick={() => go('levels')} disabled={fixedFloor} aria-label={`${L(mapFloor)}${fixedFloor ? '' : '. Change level'}`}>{Lshort(mapFloor)}</button>}
       {threeD && !no3d && <button className="sx-pill" onClick={() => setUse3d(!show3d)} aria-label={show3d ? 'Show the map' : 'Show the 3D walk-through'}>{show3d ? 'Map' : '3D'}</button>}
     </div>
   )
+  // Bottom navigation (Explore / Saved / Settings): the home screens only, gone once a route is planned or walked
+  const tabs = TABBED.includes(screen) && !tall && <nav className="sx-tabs" aria-label="Main">
+    {([['explore', 'Explore', <ExploreIcon />], ['saved', 'Saved', <SavedIcon />], ['settings', 'Settings', <GearIcon />]] as const).map(([t, label, icon]) => {
+      const on = t === 'saved' ? screen === 'saved' || screen === 'savedplace' : screen === t
+      return <button key={t} className={on ? 'on' : ''} aria-current={on ? 'page' : undefined} onClick={() => tab(t)}>{icon}<span>{label}</span></button>
+    })}
+  </nav>
+  const removeSheet = removing && <>
+    <div className="sx-dim" onClick={() => setRemoving(null)} aria-hidden />
+    <section className="sx-sheet sx-modal" role="dialog" aria-modal="true" aria-labelledby="rm-t">
+      <i className="sx-grab" aria-hidden />
+      <div className="sx-head"><div><h1 id="rm-t">Remove {removing.title}?</h1><p>This removes the shortcut from Saved places. The place stays available in search, and you can save it again any time.</p></div></div>
+      <div className="sx-row"><button className="sx-btn red" onClick={() => setRemoving(null)} autoFocus>Keep saved</button><button className="sx-btn grey" onClick={() => removeSaved(removing)}>Remove place</button></div>
+    </section>
+  </>
   const endSheet = asking && <>
     <div className="sx-dim" onClick={() => setAsking(false)} aria-hidden />
     <section className="sx-sheet sx-modal" role="dialog" aria-modal="true" aria-labelledby="end-t">
@@ -991,23 +1326,28 @@ export default function App() {
   </>
 
   return (
-    <div className={`sx ${desktop ? 'sx-desk' : 'sx-phone'}${spanned ? ' spanned' : ''}${show3d ? ' is-3d' : ''}`} style={{ '--col': `${colW}px`, '--sx-ctl': `${(desktop ? 16 : cover.t + 12) + 60 + (threeD && !no3d ? 44 : 0)}px`, '--sx-bot': `${desktop ? 16 : cover.b + 12}px`, '--sx-kb': `${desktop ? 0 : kb}px`, '--sx-cover-b': `${cover.b}px` } as React.CSSProperties}>
+    <div className={`sx ${desktop ? 'sx-desk' : 'sx-phone'}${spanned ? ' spanned' : ''}${show3d ? ' is-3d' : ''}${page ? ' has-page' : ''}`} style={{ '--col': `${colW}px`, '--sx-ctl': `${(desktop ? 16 : cover.t + 12) + 60 + (threeD && !no3d ? 44 : 0)}px`, '--sx-bot': `${desktop ? 16 : cover.b + 12}px`, '--sx-kb': `${desktop ? 0 : kb}px`, '--sx-cover-b': `${cover.b}px` } as React.CSSProperties}>
       <p className="sx-sr" role="status" aria-live="polite">{liveMsg}</p>
       <div className="sx-map">{mapLayer}</div>
       {!guiding && desktop && <div className="sx-brand" aria-hidden>
         <img className="sx-brand-mark" src={`${import.meta.env.BASE_URL}logo.svg`} alt="" width="34" height="20" />
         <span><b>WayForge</b><small>{b.name}</small></span>
       </div>}
-      <div className="sx-top" ref={topRef}>{barEl}{top}</div>
+      {page}
+      <div className="sx-top" ref={topRef}>{bar !== 'none' && barEl}{top}</div>
       {side}
       <div className={`sx-bottom${tall ? ' tall' : ''}`} ref={botRef}>
-        {!desktop && !tall && !guiding && screen === 'explore' && <div className="sx-brand in-flow" aria-hidden>
+        {toast && <div className="sx-toast" role="status"><span>{toast.text}</span><button onClick={() => tab('saved')}>View</button></div>}
+        {!desktop && !tall && !guiding && screen === 'explore' && !sheet && <div className="sx-brand in-flow" aria-hidden>
           <img className="sx-brand-mark" src={`${import.meta.env.BASE_URL}logo.svg`} alt="" width="30" height="18" />
           <span><b>WayForge</b><small>{b.name}</small></span>
         </div>}
         {tall ? <section className="sx-sheet" aria-label="Picker"><i className="sx-grab" aria-hidden />{sheet}</section> : sheet}
+        {tabs}
       </div>
       {endSheet}
+      {removeSheet}
+      {overlay}
     </div>
   )
 }
