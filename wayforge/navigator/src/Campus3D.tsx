@@ -83,6 +83,7 @@ const AREA: Record<string, string> = { water: '#8fc1dc', grass: '#cfe3bb', park:
 const ROAD: Record<string, string> = { road: '#a9b1b5', path: '#eee5cf', cycle: '#d9c7aa'}
 const CANOPY = 0.9    // roof edge height above the top floor on the Campus Heart blocks, metres
 const PARAPET = 0.5   // roof edge height above the top floor on the other blocks, metres
+const SETTLE = 700    // ms without a camera change before the campus is redrawn at full resolution
 
 const inPoly = (x: number, z: number, poly: Vec2[]) => {
   let inside = false
@@ -146,6 +147,44 @@ function skyEnvironment(pmrem: THREE.PMREMGenerator) {
   return env
 }
 
+// Render the ground once from straight above, lit and shadowed as it is, into a texture that matches its uv (world
+// x, z in metres), and swap its material for that texture without lighting. Keeps the live material if half-float
+// render targets are not available (the lit colours go above 1 before tone mapping).
+function bakeGround(renderer: THREE.WebGLRenderer, scene: THREE.Scene, ground: THREE.Mesh, bounds: [number, number, number, number], own: <T extends { dispose: () => void }>(x: T) => T) {
+  const [x0, z0, x1, z1] = bounds, w = x1 - x0, d = z1 - z0
+  const ext = renderer.extensions
+  if (!(w > 0 && d > 0) || !(ext.has('EXT_color_buffer_half_float') || ext.has('EXT_color_buffer_float'))) return
+  const size = Math.min(4096, renderer.capabilities.maxTextureSize), s = size / Math.max(w, d)
+  const rt = own(new THREE.WebGLRenderTarget(Math.max(1, Math.round(w * s)), Math.max(1, Math.round(d * s)),
+    { type: THREE.HalfFloatType, samples: 4, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter }))
+  // looking straight down; screen right = plan x, screen up = plan z (three.js -z), so the image's v runs with plan z
+  const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2
+  const cam = new THREE.OrthographicCamera(-w / 2, w / 2, d / 2, -d / 2, 1, 200)
+  cam.position.set(cx, 100, -cz); cam.up.set(0, 0, -1); cam.lookAt(cx, 0, -cz); cam.updateMatrixWorld(true)
+  // only the ground (and the lights) in the shot; the static shadow map already holds the buildings' shadows
+  const hidden = scene.children.filter(o => o !== ground && !(o as THREE.Light).isLight && o.visible)
+  for (const o of hidden) o.visible = false
+  const prevTarget = renderer.getRenderTarget(), prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha()
+  try {
+    renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear()
+    renderer.render(scene, cam) // render targets are not tone mapped: the texture holds the same linear colours the live material produced
+  } finally {
+    renderer.setRenderTarget(prevTarget); renderer.setClearColor(prevClear, prevAlpha)
+    for (const o of hidden) o.visible = true
+  }
+  const map = rt.texture
+  map.repeat.set(1 / w, 1 / d); map.offset.set(-x0 / w, -z0 / d) // ground uv is world [x, z]
+  map.wrapS = map.wrapT = THREE.ClampToEdgeWrapping
+  map.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy())
+  ground.material = own(new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide }))
+  ground.receiveShadow = false
+  // The texture holds every layer (areas, paths, roads), so one rectangle at the base height replaces the stacked
+  // layers and nothing is drawn twice. Water and the road edges are separate meshes and stay on top of it.
+  const flat = new Bucket()
+  flat.flat([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], [], -0.3, 1, 1)
+  ground.geometry = own(flat.geometry())
+}
+
 export default function Campus3D({ building, mass, floor, view, width, height, visible, onReady, onFail }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const st = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.OrthographicCamera; outline: THREE.Group; draw: () => void } | null>(null)
@@ -159,9 +198,15 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     const el = host.current
     if (!el) return
     let renderer: THREE.WebGLRenderer
-    // preserveDrawingBuffer keeps the last frame on the canvas, as the scene is drawn only on change
-    try { renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true }) } catch { cb.current.onFail(); return }
-    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1))
+    // No preserveDrawingBuffer: the canvas keeps showing its last frame until the next render anyway, and nothing reads
+    // it back. Preserving it forces a full-frame copy every render, which is expensive on phone (tile-based) GPUs.
+    try { renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' }) } catch { cb.current.onFail(); return }
+    const touch = window.matchMedia?.('(pointer: coarse)').matches ?? false
+    // Full sharpness at rest. Zooming and panning slide the picture already drawn (MapView's glide), so this full
+    // resolution render happens once a gesture has ended; redraws during a gesture use moveDpr.
+    const fullDpr = Math.min(2, window.devicePixelRatio || 1)
+    const moveDpr = Math.min(fullDpr, 1) // while the map is being moved; the full resolution comes back when it stops
+    renderer.setPixelRatio(fullDpr)
     renderer.outputColorSpace = THREE.SRGBColorSpace
     renderer.toneMapping = THREE.NeutralToneMapping
     renderer.toneMappingExposure = 0.85
@@ -271,18 +316,23 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     addEastBuildingDetails(scene, mass, building.blockColours, own)
 
     // Add physical planter ledges and vegetation to E2, E5 and E6.
-    addCourtBuildingDetails(scene, mass, building.blockColours, own)
+    addCourtBuildingDetails(scene, mass, building.blockColours, own, touch)
 
     // Add projecting roof canopies to W3, W5 and W6.
     addHeartRoofDetails(scene, mass, building.blockColours, own)
 
     // ---- ground, areas, roads ----
+    let groundMesh: THREE.Mesh | null = null
     if (site) {
       const ground = new Bucket(), colours: number[] = [], water = new Bucket()
       const paint = (b: Bucket, colour: string, from: number) => { const c = new THREE.Color(colour); for (let i = from; i < b.pos.length / 3; i++) colours.push(c.r, c.g, c.b) }
       const [x0, z0, x1, z1] = site.bounds
       let n = 0
-      const add = (poly: Vec2[], y: number, colour: string) => { ground.flat(poly, [], y, 1, 1); paint(ground, colour, n); n = ground.pos.length / 3 }
+      // The ground is stacked layers (base, areas, paths, roads) a few cm apart. They are collected first and written
+      // top layer first, so the depth test discards the hidden layers underneath before they are shaded; drawn bottom
+      // up, every pixel of the view was shaded 3-5 times. Same picture either way.
+      const layers: { poly: Vec2[]; y: number; colour: string }[] = []
+      const add = (poly: Vec2[], y: number, colour: string) => { layers.push({ poly, y, colour }) }
       add([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], -0.3, '#e2e6db')
       site.areas.forEach((a, i) => { if (a.kind === 'water') water.flat(a.polygon, [], -0.22, 1, 1); else add(a.polygon, -0.26 + i * 0.002, AREA[a.kind] ?? AREA.grass) })
       for (const r of site.roads) {
@@ -294,6 +344,10 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
           add([[a[0] + nx, a[1] + nz], [c[0] + nx, c[1] + nz], [c[0] - nx, c[1] - nz], [a[0] - nx, a[1] - nz]], y, colour)
           add(Array.from({ length: 8 }, (_, j) => [c[0] + Math.cos((j * Math.PI) / 4) * hw, c[1] + Math.sin((j * Math.PI) / 4) * hw] as Vec2), y, colour)
         }
+      }
+      // stable sort: pieces at the same height keep their original order
+      for (const L of layers.map((L, i) => ({ L, i })).sort((p, q) => q.L.y - p.L.y || p.i - q.i).map(x => x.L)) {
+        ground.flat(L.poly, [], L.y, 1, 1); paint(ground, L.colour, n); n = ground.pos.length / 3
       }
       const g = own(ground.geometry()); g.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3))
       // Generate soft contact shading around building foundations.
@@ -310,7 +364,7 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
               map: contactMap
           }))
       )
-      gm.receiveShadow = true; scene.add(gm)
+      gm.receiveShadow = true; scene.add(gm); groundMesh = gm
       const waterMat = createReservoirMaterial(own)
       reflective.push(waterMat)
       const wm = new THREE.Mesh(own(water.geometry()), waterMat); wm.receiveShadow = true; scene.add(wm)
@@ -340,7 +394,8 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     )
     sun.target.position.copy(centre)
     sun.castShadow = true
-    sun.shadow.mapSize.set(4096, 4096)
+    // fitCampusShadow below fits the map tightly to the campus, so 2048 holds up on a phone screen
+    sun.shadow.mapSize.setScalar(touch ? 2048 : 4096)
     sun.shadow.radius = 4.0
     sun.shadow.intensity = 0.75
     Object.assign(sun.shadow.camera, { left: -extent, right: extent, top: extent, bottom: -extent, near: 1, far: extent * 4 })
@@ -371,6 +426,13 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     for (const m of reflective) { m.envMap = campusEnv; m.envMapIntensity = 0.8; m.needsUpdate = true }
     pmrem.dispose()
 
+    // ---- phones: bake the lit ground once ----
+    // The ground fills most of the view and is the most expensive thing drawn: every pixel of it runs the full lit
+    // material (sun, shadows, sky light). Nothing about it changes - static sun, static shadows, a matte surface that
+    // looks the same from any angle - so on touch devices it is rendered once, from straight above, into a texture,
+    // and drawn from then on as that texture with no lighting. Desktop keeps the live material.
+    if (touch && groundMesh && site) bakeGround(renderer, scene, groundMesh, site.bounds, own)
+
     // ---- outline of the current floor ----
     const outline = new THREE.Group()
     scene.add(outline)
@@ -385,9 +447,21 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     ).has('renderStats')
 
     let lastStats = -Infinity
+    let lastKey = '', lastMove = -Infinity, settle = 0
     const draw = () => {
       const { floor: fl, view: v, width: w, height: h, visible: vis } = latest.current
       if (!vis || w < 2 || h < 2) return
+      // MapView re-renders for things that do not move the campus (labels settling, panels): skip identical frames
+      const key = `${fl}|${w}|${h}|${v.vw}|${v.vh}|${v.at}|${v.right}|${v.up}|${v.centre}`
+      if (key === lastKey) return
+      // Moving (pinch, drag, wheel): render at moveDpr, then once more at full resolution SETTLE ms after it stops.
+      // While a pan glides, the map redraws about every 0.6 s, so anything closer than SETTLE counts as moving.
+      const now = performance.now(), moving = lastKey !== '' && now - lastMove < SETTLE
+      lastKey = key; lastMove = now
+      const dpr = moving ? moveDpr : fullDpr
+      if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr) // resizes the drawing buffer
+      clearTimeout(settle)
+      if (dpr !== fullDpr) settle = window.setTimeout(() => { lastKey = ''; lastMove = -Infinity; schedule() }, SETTLE)
       if (fl !== shownFloor) {
         shownFloor = fl
         for (const c of outline.children) (c as THREE.LineSegments).geometry.dispose()
@@ -434,12 +508,13 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw() }) }
     st.current = { renderer, scene, camera, outline, draw: schedule }
     schedule()
-    const redraw = () => { if (!document.hidden) { sizeW = 0; schedule() } } // redraw when the page becomes visible again
+    const redraw = () => { if (!document.hidden) { sizeW = 0; lastKey = ''; schedule() } } // redraw when the page becomes visible again
     document.addEventListener('visibilitychange', redraw)
 
     return () => {
       document.removeEventListener('visibilitychange', redraw)
       cancelAnimationFrame(raf)
+      clearTimeout(settle)
       st.current = null
       for (const c of outline.children) (c as THREE.LineSegments).geometry.dispose()
       for (const x of owned) x.dispose()

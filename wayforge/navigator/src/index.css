@@ -116,9 +116,16 @@ h3 { font-size: 20px; font-weight: 700; }
 .corners::after { content: ''; position: absolute; inset: 28px; border: 2px solid #fff; border-radius: 2px; }
 
 /* map */
-.mapview { position: absolute; inset: 0; overflow: hidden; }
+.mapview { position: absolute; inset: 0; overflow: hidden; overflow: clip; } /* clip: the rendered campus reaches past the edges (.campus3d below), and a hidden overflow can still be scrolled to it, shifting the whole map */
 .mapview svg { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
 .mapview > svg[role="img"] { transform-origin: 50% 50%; will-change: transform; } /* the map glides as one layer while you zoom or pan */
+/* While it glides, the drawing shows past its edges, so a pan or a zoom out shows ground instead of a blank strip until
+   the map is redrawn. Where the browser supports it, only 400 px past the edges is drawn: drawing all of it repainted
+   the whole campus at the start of every gesture (frames of 200-500 ms). */
+.mapview > svg[role="img"].gliding { overflow: visible; }
+@supports (overflow-clip-margin: 1px) {
+  .mapview > svg[role="img"].gliding { overflow: clip; overflow-clip-margin: 400px; }
+}
 .mapview svg:active { cursor: grabbing; }
 .map-ctrl { position: absolute; right: 12px; bottom: 12px; display: flex; flex-direction: column; gap: 6px; z-index: 3; }
 .map-ctrl button { width: 36px; height: 36px; border-radius: 10px; background: #fff; color: var(--teal); font-size: 18px; font-weight: 700; text-align: center; box-shadow: 0 1px 3px rgba(18, 48, 44, 0.12); }
@@ -448,7 +455,10 @@ html, body { overflow-x: hidden; }
 /* the floor plan underneath is hidden while the campus shows as buildings */
 .mass .m-wall, .mass .m-slab, .mass .m-slab-side, .mass .m-zone, .mass .m-room { display: none; }
 /* ---- rendered campus (Campus3D.tsx): a canvas under the map's SVG, which stays on top for labels and input ---- */
-.campus3d { position: absolute; inset: 0; pointer-events: none; }
+.campus3d { position: absolute; inset: 0; pointer-events: none; will-change: transform; } /* glides on its own layer during a gesture */
+/* drawn 120 px past each edge of the map (C3D_PAD in MapView.tsx), so a pan or a zoom out glides the scene in at the
+   edges instead of the background until the campus is redrawn */
+.mapview > .campus3d { inset: -120px; }
 .campus3d canvas { display: block; width: 100%; height: 100%; }
 .mapview > svg { position: relative; }
 /* ---- surroundings: water, green areas, roads, neighbouring buildings, trees, landmark signs ---- */
@@ -514,6 +524,7 @@ html, body { overflow-x: hidden; }
 .m-sill { fill: #d9bc8f; }
 .far .m-door, .far .m-sill, .far .m-glass.side { display: none; }
 .mass .m-door, .mass .m-sill, .mass .m-glass { display: none; }
+.mass .m-plan { display: none; } /* the floor plan under the 3D campus: one hidden group, so its shapes need no styling while hidden */
 /* ---- real 3D route view (Route3D.tsx) ---- */
 .r3d { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; background: #e8eeeb; }
 .r3d canvas { display: block; width: 100%; height: 100%; touch-action: none; }

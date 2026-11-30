@@ -30,6 +30,7 @@
  *   - Accessibility: keyboard search, ARIA, Esc as Back
  *   Ananthan Elangovan
  *   - Search result distances and nearby facilities from one route search per start
+ *   - Phones open on the 3D campus when no 2D / 3D choice is saved
  *
  * AI declaration: Claude was used as a support tool for writing and debugging code and for the comments.
  *
@@ -193,7 +194,9 @@ export default function App() {
   const [query, setQuery] = useState('')
   const [limit, setLimit] = useState(PAGE)
   const [hi, setHi] = useState(0) // highlighted search result (arrow keys)
-  const [flat, setFlatState] = useState(pref.get('wayforge.topDown') !== '0') // 2D map instead of 3D
+  // 2D map instead of 3D. With no saved choice, a desktop opens on the 2D map and a phone (narrower than the desktop
+  // layout, see `desktop` below) on the 3D campus, so the buildings show as soon as the page opens.
+  const [flat, setFlatState] = useState(() => { const v = pref.get('wayforge.topDown'); return v === null ? window.innerWidth >= 720 : v !== '0' })
   const setFlat = useCallback((v: boolean) => { setFlatState(v); pref.set('wayforge.topDown', v ? '1' : '0') }, [])
   const [use3d, setUse3dState] = useState(pref.get('wayforge.walk3d') !== '0') // routes in real 3D (walk-through)
   const setUse3d = (v: boolean) => { setUse3dState(v); pref.set('wayforge.walk3d', v ? '1' : '0') }

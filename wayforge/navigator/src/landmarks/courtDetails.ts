@@ -89,12 +89,13 @@ export function addCourtBuildingDetails(
   mass: MassBlock[],
   blockColours: Record<string, string> | undefined,
   own: Own,
+  lite = false, // phones: 20-triangle plants instead of 80 (each plant is about a pixel on a phone screen)
 ) {
   const parts = courtDetailPlacements(mass)
   for (const kind of ['ledge', 'plant'] as const) {
     const batch = parts.filter(p => p.kind === kind)
     if (!batch.length) continue
-    const geometry = own(kind === 'ledge' ? new THREE.BoxGeometry(1, 1, 1) : new THREE.IcosahedronGeometry(0.5, 1))
+    const geometry = own(kind === 'ledge' ? new THREE.BoxGeometry(1, 1, 1) : new THREE.IcosahedronGeometry(0.5, lite ? 0 : 1))
     const material = own(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.88, flatShading: kind === 'plant' }))
     const mesh = own(new THREE.InstancedMesh(geometry, material, batch.length))
     const matrix = new THREE.Matrix4(), rotation = new THREE.Quaternion()
