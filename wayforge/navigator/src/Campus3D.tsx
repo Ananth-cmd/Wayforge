@@ -214,6 +214,9 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     renderer.shadowMap.type = THREE.PCFShadowMap
     renderer.shadowMap.autoUpdate = false // static scene: the shadow map is rendered once
     renderer.setClearColor(0x000000, 0)
+    // Shader error checks read each program's status back from the GPU right after it is linked, which waits for the
+    // compile to finish on the main thread. Keep them while developing; in the built app the shaders are fixed.
+    if (import.meta.env.PROD) renderer.debug.checkShaderErrors = false
     el.appendChild(renderer.domElement)
 
     const scene = new THREE.Scene()
@@ -407,6 +410,29 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     // Fit the static shadow camera around the campus.
     fitCampusShadow(sun, scene)
 
+    // The GPU-heavy setup (reflection capture, ground bake, first frame) runs in stages after this effect, with the
+    // shaders compiled in parallel first (compileAsync) and a frame between stages, so the page keeps answering touches
+    // while the campus is prepared: a pinch right after the map appears is no longer stuck behind one long freeze.
+    let dead = false, built = false
+    const nextFrame = () => new Promise<void>(r => requestAnimationFrame(() => setTimeout(r, 0)))
+    // A stage does not start while a finger is down or a wheel zoom is going on (each stage holds the page for a moment
+    // on a phone); it waits for the gesture to end, at most 3 s, so the 3D campus still arrives during long fiddling.
+    let down = 0, calmAt = 0
+    const touchDown = () => { down++ }
+    const touchUp = () => { down = Math.max(0, down - 1); calmAt = performance.now() + 250 }
+    const wheel = () => { calmAt = performance.now() + 250 }
+    window.addEventListener('pointerdown', touchDown, true)
+    window.addEventListener('pointerup', touchUp, true)
+    window.addEventListener('pointercancel', touchUp, true)
+    window.addEventListener('wheel', wheel, { capture: true, passive: true })
+    const calm = async () => {
+      const give = performance.now() + 3000
+      while (!dead && (down > 0 || performance.now() < calmAt) && performance.now() < give) await new Promise(r => setTimeout(r, 50))
+      await nextFrame()
+    }
+    const compileCam = new THREE.PerspectiveCamera()
+    const precompile = async () => { if (!dead) await renderer.compileAsync(scene, compileCam) }
+    const capture = () => {
     // ---- campus reflections: one capture from the middle of the campus, used by glass and water ----
     const cubeRT = own(new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType }))
     const cubeCam = new THREE.CubeCamera(1, extent * 4, cubeRT)
@@ -425,6 +451,8 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     const campusEnv = own(pmrem.fromCubemap(cubeRT.texture).texture)
     for (const m of reflective) { m.envMap = campusEnv; m.envMapIntensity = 0.8; m.needsUpdate = true }
     pmrem.dispose()
+    }
+    const bake = () => {
 
     // ---- phones: bake the lit ground once ----
     // The ground fills most of the view and is the most expensive thing drawn: every pixel of it runs the full lit
@@ -432,6 +460,7 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     // looks the same from any angle - so on touch devices it is rendered once, from straight above, into a texture,
     // and drawn from then on as that texture with no lighting. Desktop keeps the live material.
     if (touch && groundMesh && site) bakeGround(renderer, scene, groundMesh, site.bounds, own)
+    }
 
     // ---- outline of the current floor ----
     const outline = new THREE.Group()
@@ -449,6 +478,7 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     let lastStats = -Infinity
     let lastKey = '', lastMove = -Infinity, settle = 0
     const draw = () => {
+      if (!built) return
       const { floor: fl, view: v, width: w, height: h, visible: vis } = latest.current
       if (!vis || w < 2 || h < 2) return
       // MapView re-renders for things that do not move the campus (labels settling, panels): skip identical frames
@@ -507,16 +537,31 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     let raf = 0
     const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw() }) }
     st.current = { renderer, scene, camera, outline, draw: schedule }
-    schedule()
+    ;(async () => {
+      // size the drawing buffer in a step of its own (allocating it is not free on phones)
+      const { width: w0, height: h0 } = latest.current
+      if (w0 >= 2 && h0 >= 2) { sizeW = w0; sizeH = h0; renderer.setSize(w0, h0, false) }
+      await calm(); if (dead) return
+      await precompile(); await calm(); if (dead) return
+      capture(); await calm(); if (dead) return
+      bake(); await precompile(); await calm(); if (dead) return // the reflective materials changed (campus envMap): compile them again
+      built = true; schedule()
+    })().catch(() => { if (!dead) cb.current.onFail() })
     const redraw = () => { if (!document.hidden) { sizeW = 0; lastKey = ''; schedule() } } // redraw when the page becomes visible again
     document.addEventListener('visibilitychange', redraw)
 
     return () => {
+      dead = true
+      window.removeEventListener('pointerdown', touchDown, true)
+      window.removeEventListener('pointerup', touchUp, true)
+      window.removeEventListener('pointercancel', touchUp, true)
+      window.removeEventListener('wheel', wheel, true)
       document.removeEventListener('visibilitychange', redraw)
       cancelAnimationFrame(raf)
       clearTimeout(settle)
       st.current = null
       for (const c of outline.children) (c as THREE.LineSegments).geometry.dispose()
+      pmrem.dispose()
       for (const x of owned) x.dispose()
       renderer.dispose(); renderer.forceContextLoss(); renderer.domElement.remove()
     }

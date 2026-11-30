@@ -388,7 +388,9 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   // the campus is being turned it is not kept up to date (every frame would rebuild thousands of hidden shapes); it is
   // built again, in the background, once the turning stops.
   const [turning, setTurning] = useState(false) // the map is being turned
-  const [planWarm, setPlanWarm] = useState(false)
+  // starts true: the first render (before the campus is ready) already builds the plan, so it is kept rather than
+  // torn down when the campus appears and built again half a second later, just when a first zoom tends to land
+  const [planWarm, setPlanWarm] = useState(true)
   const hidePlan = massMode && campus3d === 'ready' && (!planWarm || turning)
   // Toilet / lift / stairs / food markers and entrance diamonds are floor detail. They stay off while the campus is
   // on screen, and only come in once you are zoomed into a floor, so they don't carpet the map before you have even
