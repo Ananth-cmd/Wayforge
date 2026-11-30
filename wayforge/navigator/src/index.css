@@ -812,6 +812,8 @@ html, body { overflow-x: hidden; }
 .sx-search .ico { width: 14px; height: 14px; color: var(--sx-muted); }
 .sx-search input { flex: 1; min-width: 0; border: none; outline: none; background: transparent; font: inherit; font-size: 14px; color: var(--sx-ink); }
 .sx-search input::placeholder { color: var(--sx-muted); }
+/* touch browsers (iOS Safari) zoom the page in on any input under 16px when it gets focus */
+@media (pointer: coarse) { .sx-search input { font-size: 16px; } }
 .sx-search:focus-within { box-shadow: 0 0 0 2px var(--sx-red); }
 .sx-clear { width: 32px; height: 32px; margin-right: -8px; display: grid; place-items: center; border-radius: 50%; color: var(--sx-muted); }
 .sx-clear .ico { width: 16px; height: 16px; }

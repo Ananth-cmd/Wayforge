@@ -948,7 +948,7 @@ export default function App() {
           : <Head title={isFrom ? 'Where are you?' : 'Where to?'} sub={'Pick a room. Building and level are remembered.'} onClose={back} />}
         <label className="sx-search"><SearchIcon />
           <input value={query} onChange={e => setQuery(e.target.value)} onKeyDown={keys(flat, pick)} placeholder={isFrom ? 'Search your starting point' : 'Search rooms, codes or facilities'} aria-label={isFrom ? 'Search your starting point' : 'Search rooms'}
-            role="combobox" aria-expanded={typing && rows.length > 0} aria-controls="results" aria-autocomplete="list" aria-activedescendant={typing && list.length ? `opt-${hi}` : undefined} enterKeyHint="go" autoFocus={!isFrom || desktop} />
+            role="combobox" aria-expanded={typing && rows.length > 0} aria-controls="results" aria-autocomplete="list" aria-activedescendant={typing && list.length ? `opt-${hi}` : undefined} enterKeyHint="go" autoFocus={desktop && !(window.matchMedia?.('(pointer: coarse)').matches ?? false)} />
           {query && <button className="sx-clear" onClick={() => setQuery('')} aria-label="Clear search"><CloseIcon /></button>}
         </label>
         {!typing && <div className="sx-filters">
