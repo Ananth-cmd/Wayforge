@@ -3,6 +3,8 @@
 `server/server.mjs` implements all of this (run `npm run server`). `GET /api/health` returns
 `{ ok, wfCli }`; the site uses it to decide between the server and the offline mock.
 `GET /api/buildings/:id/source/L1` gives back the uploaded picture for a level.
+`GET /api/buildings/:id/route?from=W1-01-07&to=exit[&stepFree=1]` runs `wf_cli route` on the draft
+and returns its JSON (`{ ok: false, error }` when there is no route). The MCP server uses it.
 
 ## (original proposal below)
 

@@ -7,6 +7,7 @@
  *   POST /api/buildings            pictures -> wf_cli build -> .wfb
  *   PUT  /api/buildings/:id/wfb    save edits -> wf_cli graph (rebuild walking paths)
  *   POST /api/buildings/:id/publish  copy the draft to the published version
+ *   GET  /api/buildings/:id/route?from=&to=[&stepFree=1]  wf_cli route on the draft
  *   GET  /api/published...         what the Navigator reads
  *
  * no npm packages, just node. buildings are folders in server/data/<id>/:
@@ -20,6 +21,10 @@
  * GET /api/published and /api/published/:id/wfb
  *
  * \author Katie Lim
+ * \author Ananthan Elangovan (ananthan.e@digipen.edu)
+ *
+ * Contribution: Katie Lim 95%, Ananthan Elangovan 5%
+ *   - Ananthan: route endpoint on the draft, used by the MCP server (wayforge/mcp)
  */
 import http from "node:http";
 import fs from "node:fs";
@@ -245,6 +250,22 @@ function publish(id) {
   return { body: info(id) };
 }
 
+// wf_cli route on the draft. "no route" is an answer ({ ok: false, error }), not a server error.
+// from / to are a room code, room id, LEVEL:ROOMID, node or "exit"; a leading "-" would read as an option
+const ROOM_REF = /^[A-Za-z0-9][\w:.-]*$/;
+
+async function route(id, q) {
+  const from = q.get("from") || "", to = q.get("to") || "";
+  if (!ROOM_REF.test(from) || !ROOM_REF.test(to)) throw Object.assign(new Error("from and to must be a room code, room id or exit"), { status: 400 });
+  const args = ["route", path.join(dirOf(id), "draft.wfb"), from, to];
+  if (q.get("stepFree") === "1") args.push("--step-free");
+  try {
+    return JSON.parse((await runCli(args, 30000)).stdout);
+  } catch (e) {
+    try { return JSON.parse(e.stdout); } catch { throw e; }
+  }
+}
+
 // ---------- which url does what ----------
 
 const TYPES = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".bmp": "image/bmp", ".svg": "image/svg+xml" };
@@ -267,6 +288,7 @@ async function handle(req, res) {
     if (sub === "wfb" && m === "GET") return sendFile(res, path.join(dirOf(id), "draft.wfb"), "application/json");
     if (sub === "wfb" && m === "PUT") { const r = await saveBuilding(id, req); return send(res, 200, r.body); }
     if (sub === "publish" && m === "POST") return send(res, 200, publish(id).body);
+    if (sub === "route" && m === "GET") return send(res, 200, await route(id, url.searchParams));
     if (sub === "source" && extra && m === "GET") {
       const s = (readJson(path.join(dirOf(id), "meta.json")).sources || []).find((x) => x.level === extra);
       if (!s) return send(res, 404, { error: "no picture for that level" });
