@@ -6,6 +6,13 @@
 `GET /api/buildings/:id/route?from=W1-01-07&to=exit[&stepFree=1]` runs `wf_cli route` on the draft
 and returns its JSON (`{ ok: false, error }` when there is no route). The MCP server uses it.
 
+Every `PUT /api/buildings/:id/wfb` first keeps the old draft (last 20, gzipped, in `history/`).
+`GET /api/buildings/:id/history` lists them newest first as `{ at, by, note }`, and
+`POST /api/buildings/:id/undo?entry=<at of the newest>` puts that draft back (409 if `entry` isn't
+the newest any more). The PUT also takes these query options, which the Studio site doesn't send:
+`by=mcp` (who changed it), `note=` (what changed), `base=<updatedAt>` (409 if the draft was saved
+since) and `graph=0` (skip the path rebuild, for name / code / starting point changes only).
+
 ## (original proposal below)
 
 This is what the Studio website expects from the backend (M2 item 4). It's my proposal, so if

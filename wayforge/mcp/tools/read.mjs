@@ -16,16 +16,16 @@
  * \date 2026-12-06
  */
 import { z } from "zod";
-import { ROOM_KINDS, isNamed, isStartPoint, polygonArea, validate } from "../../studio-web/src/lib/wfb.js";
+import { ROOM_KINDS, isNamed, isStartPoint, polygonArea, roomCentre, validate } from "../../studio-web/src/lib/wfb.js";
 import { getBuilding, getDraft, getRoute, listBuildings } from "../studio.mjs";
-import { buildingId, findLevel, reply, round1 } from "./common.mjs";
+import { READ_ONLY, buildingId, findLevel, reply, round1 } from "./common.mjs";
 
 const MAX_ISSUES = 50; // per type in check_building
-const READ_ONLY = { readOnlyHint: true, openWorldHint: false };
 
 function roomRow(level, r) {
   return { level: level.id, id: r.id, code: r.code || null, name: r.name || null, kind: r.kind,
-    area: round1(r.area ?? polygonArea(r.polygon || [])), startPoint: isStartPoint(level, r.id) };
+    area: round1(r.area ?? polygonArea(r.polygon || [])), centre: roomCentre(r).map(round1),
+    startPoint: isStartPoint(level, r.id) };
 }
 
 export function registerReadTools(server) {
@@ -63,7 +63,7 @@ export function registerReadTools(server) {
 
   server.registerTool("list_rooms", {
     title: "List rooms",
-    description: "Rooms in the draft with level, id, code, name, kind, area (m2) and whether it is a starting point. Filter by level, kind, unnamed rooms or text; results are capped by limit, and total gives the full match count.",
+    description: "Rooms in the draft with level, id, code, name, kind, area (m2), centre [x, y] in metres (x east, y north) and whether it is a starting point. Filter by level, kind, unnamed rooms or text; results are capped by limit, and total gives the full match count.",
     inputSchema: {
       building: buildingId,
       level: z.string().optional().describe('Level id, e.g. "L2". Omit for all levels'),

@@ -8,10 +8,12 @@
  *   PUT  /api/buildings/:id/wfb    save edits -> wf_cli graph (rebuild walking paths)
  *   POST /api/buildings/:id/publish  copy the draft to the published version
  *   GET  /api/buildings/:id/route?from=&to=[&stepFree=1]  wf_cli route on the draft
+ *   GET  /api/buildings/:id/history  saved drafts before each change, newest first
+ *   POST /api/buildings/:id/undo?entry=<at>  put back the newest saved draft
  *   GET  /api/published...         what the Navigator reads
  *
  * no npm packages, just node. buildings are folders in server/data/<id>/:
- *   meta.json  draft.wfb  published.wfb  src/L1.png ...
+ *   meta.json  draft.wfb  published.wfb  src/L1.png ...  history/index.json + <at>.wfb.gz
  *
  * run it:   npm run server        (port 8080, or PORT=xxxx)
  * wf_cli is found from WF_CLI, or by looking in wayforge/build for wf_cli / wf_cli.exe
@@ -23,12 +25,14 @@
  * \author Katie Lim
  * \author Ananthan Elangovan (ananthan.e@digipen.edu)
  *
- * Contribution: Katie Lim 95%, Ananthan Elangovan 5%
- *   - Ananthan: route endpoint on the draft, used by the MCP server (wayforge/mcp)
+ * Contribution: Katie Lim 85%, Ananthan Elangovan 15%
+ *   - Ananthan: route endpoint on the draft, draft history and undo, save options for the
+ *     MCP server (wayforge/mcp): who made the change, stale-save check, skipping the path rebuild
  */
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { summary, validate } from "../src/lib/wfb.js";
@@ -211,28 +215,77 @@ async function createBuilding(req) {
   }
 }
 
-async function saveBuilding(id, req) {
+// ---------- draft history (undo) ----------
+// before every save the old draft is kept, gzipped (SIT Punggol: 18 MB -> under 2 MB).
+// index.json lists them newest first: { at, by, note }. by is "studio" or "mcp", so the MCP
+// server only undoes its own changes
+const HISTORY_KEEP = 20;
+const BY = new Set(["studio", "mcp"]);
+const historyDir = (id) => path.join(dirOf(id), "history");
+const historyFile = (id, at) => path.join(historyDir(id), at.replace(/[:.]/g, "-") + ".wfb.gz");
+const readHistory = (id) => { try { return readJson(path.join(historyDir(id), "index.json")); } catch { return []; } };
+const writeHistory = (id, list) => writeJson(path.join(historyDir(id), "index.json"), list);
+
+function keepHistory(id, at, by, note) {
+  fs.mkdirSync(historyDir(id), { recursive: true });
+  fs.writeFileSync(historyFile(id, at), zlib.gzipSync(fs.readFileSync(path.join(dirOf(id), "draft.wfb"))));
+  const list = [{ at, by, note }, ...readHistory(id)];
+  for (const old of list.splice(HISTORY_KEEP)) fs.rmSync(historyFile(id, old.at), { force: true });
+  writeHistory(id, list);
+}
+
+// entry must be the newest entry's "at", so a save made in between is never thrown away
+function undo(id, entry) {
+  const [last, ...rest] = readHistory(id);
+  if (!last) throw Object.assign(new Error("nothing to undo"), { status: 400 });
+  if (entry !== last.at) throw Object.assign(new Error("the draft changed since the history was read"), { status: 409 });
+  fs.writeFileSync(path.join(dirOf(id), "draft.wfb"), zlib.gunzipSync(fs.readFileSync(historyFile(id, last.at))));
+  fs.rmSync(historyFile(id, last.at), { force: true });
+  writeHistory(id, rest);
+  const meta = readJson(path.join(dirOf(id), "meta.json"));
+  meta.updatedAt = new Date().toISOString();
+  writeJson(path.join(dirOf(id), "meta.json"), meta);
+  return { ...info(id), undone: last };
+}
+
+// query options (the Studio site sends none):
+//   by=mcp      who made the change, kept in the history
+//   note=...    what changed, kept in the history (up to 200 characters)
+//   base=<updatedAt>  refuse (409) if the draft was saved since this time, so a stale copy can't overwrite it
+//   graph=0     keep the walking paths as they are: only names, codes or starting points changed
+async function saveBuilding(id, req, q) {
   const dir = dirOf(id);
   const text = (await readBody(req, 30 * 1024 * 1024)).toString();
   let doc;
   try { doc = JSON.parse(text); } catch { throw Object.assign(new Error("that isn't valid JSON"), { status: 400 }); }
   if (!doc.building || !Array.isArray(doc.levels)) throw Object.assign(new Error("that isn't a .wfb"), { status: 400 });
+  const by = q.get("by") || "studio";
+  if (!BY.has(by)) throw Object.assign(new Error(`by must be one of: ${[...BY].join(", ")}`), { status: 400 });
+  const meta = readJson(path.join(dir, "meta.json"));
+  const base = q.get("base");
+  if (base && base !== meta.updatedAt) throw Object.assign(new Error("the draft was changed since it was read, read it again"), { status: 409 });
+
+  const now = new Date().toISOString();
+  keepHistory(id, now, by, (q.get("note") || "").slice(0, 200));
   const draft = path.join(dir, "draft.wfb");
   writeJson(draft, doc);
-  // walls or doors may have moved, so rebuild the walking paths. tags and stair links are kept
-  let warning = null;
-  try { await runCli(["graph", draft, "-o", draft], 60000); } catch (e) { warning = "saved, but the paths couldn't be rebuilt: " + e.message; }
-  // wf_cli only writes back the building fields it knows, so put back the Studio's own ones
-  // (like blockColours, the block colours for the Navigator) if it dropped them
-  const rebuilt = readJson(draft);
-  const dropped = Object.keys(doc.building).filter((k) => !(k in rebuilt.building));
-  if (dropped.length) {
-    for (const k of dropped) rebuilt.building[k] = doc.building[k];
-    writeJson(draft, rebuilt);
-  }
-  const meta = readJson(path.join(dir, "meta.json"));
-  meta.updatedAt = new Date().toISOString();
+  // updatedAt moves before the path rebuild, so a second save with the old base is refused while this one runs
+  meta.updatedAt = now;
   writeJson(path.join(dir, "meta.json"), meta);
+
+  let warning = null;
+  if (q.get("graph") !== "0") {
+    // walls or doors may have moved, so rebuild the walking paths. tags and stair links are kept
+    try { await runCli(["graph", draft, "-o", draft], 60000); } catch (e) { warning = "saved, but the paths couldn't be rebuilt: " + e.message; }
+    // wf_cli only writes back the building fields it knows, so put back the Studio's own ones
+    // (like blockColours, the block colours for the Navigator) if it dropped them
+    const rebuilt = readJson(draft);
+    const dropped = Object.keys(doc.building).filter((k) => !(k in rebuilt.building));
+    if (dropped.length) {
+      for (const k of dropped) rebuilt.building[k] = doc.building[k];
+      writeJson(draft, rebuilt);
+    }
+  }
   return { body: { ...info(id), warning } };
 }
 
@@ -286,7 +339,9 @@ async function handle(req, res) {
     if (!sub && m === "GET") return send(res, 200, info(id));
     if (!sub && m === "DELETE") { fs.rmSync(dirOf(id), { recursive: true, force: true }); return send(res, 200, { ok: true }); }
     if (sub === "wfb" && m === "GET") return sendFile(res, path.join(dirOf(id), "draft.wfb"), "application/json");
-    if (sub === "wfb" && m === "PUT") { const r = await saveBuilding(id, req); return send(res, 200, r.body); }
+    if (sub === "wfb" && m === "PUT") { const r = await saveBuilding(id, req, url.searchParams); return send(res, 200, r.body); }
+    if (sub === "history" && m === "GET") return send(res, 200, readHistory(id));
+    if (sub === "undo" && m === "POST") return send(res, 200, undo(id, url.searchParams.get("entry")));
     if (sub === "publish" && m === "POST") return send(res, 200, publish(id).body);
     if (sub === "route" && m === "GET") return send(res, 200, await route(id, url.searchParams));
     if (sub === "source" && extra && m === "GET") {
