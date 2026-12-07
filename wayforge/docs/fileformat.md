@@ -97,10 +97,12 @@ Example: `studio-web/public/samples/sit-punggol.wfb` (built by `tools/build_sit_
 | anchor (QR point) | id, pos, name, heading |
 
 ## Site (optional)
-What is around the building, in the same metres as the levels (x east, y north). It is only drawn
+What is around the building, in the same metres as the levels: along the plan's own x / y axes, so
+with `heading` 0 that is x east, y north. It is only drawn
 (by the Navigator), never used for the walking paths. The engine does not read inside it: `wf_cli`
 and the DLL keep it as it is when they load and save a file. The SIT Punggol sample has one, made by
-`tools/sit_surroundings.py` from OpenStreetMap.
+`tools/sit_surroundings.py` from OpenStreetMap; the MCP server's `fetch_surroundings` makes one for
+any building with a location.
 
 | Field | Meaning |
 |---|---|

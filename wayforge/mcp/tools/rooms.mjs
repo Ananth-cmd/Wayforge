@@ -19,28 +19,12 @@
  */
 import { z } from "zod";
 import { BLOCK_NAME, ROOM_KINDS, isStartPoint, needsName, setStartPoint, withBlock } from "../../studio-web/src/lib/wfb.js";
-import { EDIT, buildingId, dryRunFlag, editDraft, findLevel, reply } from "./common.mjs";
+import { EDIT, buildingId, dryRunFlag, editDraft, findLevel, findRoom, reply, roomRef } from "./common.mjs";
 
 const FIELDS = ["code", "name", "kind", "startPoint"];
 const MAX_EDITS = 500;
 
-const roomRef = (level, room) => `${level.id}:${room.id}`;
 const fieldsOf = (level, room) => ({ code: room.code || "", name: room.name || "", kind: room.kind, startPoint: isStartPoint(level, room.id) });
-
-// A room by id ("r26"), LEVEL:ID ("L1:r26") or its current code ("W1-01-07", case ignored)
-function findRoom(doc, ref) {
-  const [levelId, id] = ref.includes(":") ? ref.split(":", 2) : [null, ref];
-  const levels = levelId ? [findLevel(doc, levelId)] : doc.levels;
-  const match = (test) => levels.flatMap((level) => (level.rooms || []).filter(test).map((room) => ({ level, room })));
-  const found = match((r) => r.id === id);
-  if (!found.length) {
-    const code = id.trim().toLowerCase();
-    found.push(...match((r) => r.code?.trim().toLowerCase() === code));
-  }
-  if (found.length === 1) return found[0];
-  if (found.length > 1) throw new Error(`"${ref}" matches ${found.map((f) => roomRef(f.level, f.room)).join(", ")}; use LEVEL:ID`);
-  throw new Error(`no room "${ref}". Use list_rooms to find ids`);
-}
 
 // Codes a touched room now shares with another room (publishing treats a duplicate as an error)
 function duplicateCodes(doc, touched) {

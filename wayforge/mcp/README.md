@@ -15,6 +15,7 @@ Looking (read-only):
 | `check_building` | the Studio's publish checks (errors block publishing, warnings don't) |
 | `find_route` | walking directions between two rooms, or to `exit`, optionally step-free |
 | `list_changes` | the last 20 changes to the draft, and who made them (AI or Studio site) |
+| `find_place` | where a named place is ("Northpoint City, Yishun"), from OpenStreetMap's search |
 
 Changing the draft:
 
@@ -22,12 +23,28 @@ Changing the draft:
 |---|---|
 | `tag_rooms` | code, name, kind and starting point for up to 500 rooms in one save |
 | `set_block` | puts a block (like `E2`) on the room codes of a level or the whole building |
+| `set_location` | latitude / longitude of the building's middle (or a room, or plan point 0,0) and its heading |
+| `set_floor_height` | spaces the floors evenly, then rebuilds the walking paths |
+| `align_to_map` | finds the building's outline on OpenStreetMap and lines the plan up with it |
+| `fetch_surroundings` | roads, paths, water, parks, neighbouring buildings and landmarks from OpenStreetMap |
 | `undo_last_change` | takes back the newest change, only if the AI made it |
 
-Edits only touch the draft. Publishing stays in the Studio site. `tag_rooms` and `set_block` take
+Edits only touch the draft. Publishing stays in the Studio site. Every editing tool takes
 `dryRun: true` to show what would change without saving. Room codes have to stay unique, so an
 edit that would duplicate one is refused and nothing is saved. Every save keeps the old draft on
 the Studio server (last 20), which is what undo uses.
+
+Placing a building: `find_place` for its coordinates, `set_location` with them (a few tens of metres
+off is fine), then `align_to_map` to snap it onto its OpenStreetMap outline (it reports how well the
+outline matched and changes nothing below 60%), then `fetch_surroundings`. Moving the building again
+makes the surroundings out of date, and the result says so.
+
+`find_place` uses Nominatim, OpenStreetMap's search: one search a second at most, as its usage
+policy asks. The other OpenStreetMap tools run `tools/sit_surroundings.py`, so they need Python 3
+(standard library only), and download from the public Overpass servers. Those are slow or busy at
+times: a call can take up to a minute, and when both servers are down the tool says to try again
+later. Results are kept for 10 minutes, so a dry run and the real run download once. Map data is
+© OpenStreetMap contributors (ODbL), and that credit has to be shown wherever the map is shown.
 
 ## Setup
 
@@ -56,8 +73,16 @@ Claude Desktop (`claude_desktop_config.json`):
 }
 ```
 
-`STUDIO_URL` is optional and defaults to `http://127.0.0.1:8080`.
+Optional environment variables:
+
+| Variable | Default | |
+|---|---|---|
+| `STUDIO_URL` | `http://127.0.0.1:8080` | the Studio server |
+| `WF_PYTHON` | `python` (Windows), `python3` | Python 3 for the OpenStreetMap tools |
+| `WF_OVERPASS` | the two public servers | Overpass servers to use instead, comma-separated (e.g. a self-hosted one) |
+| `WF_NOMINATIM` | `https://nominatim.openstreetmap.org` | the place search server |
 
 Example questions: "Which rooms on L2 still need a name?", "Is SIT Punggol ready to publish?",
 "Is there a step-free route from W1-01-07 to the nearest exit?", "Number the unnamed rooms on L1
-E2-01-01 onwards, west to east", "Undo that".
+E2-01-01 onwards, west to east", "Undo that", "This building is Northpoint City in Yishun, put it
+on the map and add what's around it".
