@@ -62,6 +62,11 @@ things and builds `wf_cli`; after that it's quick. Run it again whenever you wan
    (`/etc/nginx/snippets/site2-api.conf`, GET only). It also puts the Navigator website live
    (`deploy.bat` builds `navigator/dist` too), the same way `navigator\deploy\deploy.bat` does, so
    one run updates both sites. The built Navigator calls `/api` on its own site (`navigator/src/api.ts`).
+9. (step 9 in its log) installs the MCP server from `~/wayforge/mcp` (`npm ci`) and runs it as a
+   service called `wayforge-mcp` on 127.0.0.1:3100. nginx sends it `/mcp` and its sign-in addresses
+   without the team login prompt: it has its own sign-in page, which checks the same team login. This
+   is what people paste into Claude as a connector (steps on the Studio's **Connect AI** page).
+   Sign-ins are kept in `~/wayforge/mcp/data`.
 
 ## Team login
 
@@ -80,7 +85,8 @@ sudo htpasswd /etc/nginx/studio.htpasswd studio   type the new password twice
 ```
 
 and update `~/studio-login.txt` (or delete that file once everyone has the password). No reload is
-needed.
+needed. The MCP sign-in uses the same login, so it changes there too. To sign every AI assistant out:
+`rm ~/wayforge/mcp/data/auth.json` and `sudo systemctl restart wayforge-mcp`.
 
 ## Backups
 
@@ -106,6 +112,9 @@ ls ~/wayforge/studio-web/server/data         the buildings people made
 sudo systemctl status wayforge-api           is the Navigator's API running?
 sudo journalctl -u wayforge-api -n 50        its last 50 log lines
 curl http://127.0.0.1:3000/api/published     what the Navigator can see
+sudo systemctl status wayforge-mcp           is the MCP server (AI assistants) running?
+sudo journalctl -u wayforge-mcp -n 50        its last 50 log lines
+curl http://127.0.0.1:3100/.well-known/oauth-authorization-server   should list its sign-in addresses
 ls ~/backups                                 the nightly backups
 ```
 

@@ -1,1 +1,3 @@
 node_modules
+# registered clients and tokens of the remote server (remote.mjs)
+data

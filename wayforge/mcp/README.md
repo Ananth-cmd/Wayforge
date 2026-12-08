@@ -1,7 +1,15 @@
 # Wayforge MCP server
 
-Lets an AI assistant (Claude Desktop, Claude Code or any MCP client) work with the buildings in the
+Lets an AI assistant (Claude, Claude Code or any MCP client) work with the buildings in the
 Studio. It talks to the Studio backend (`studio-web/server`), so that has to be running first.
+
+Two ways to run it, with the same tools:
+
+| | `remote.mjs` (online) | `server.mjs` (on your own machine) |
+|---|---|---|
+| For | anyone: add `https://wayforgestudio.duckdns.org/mcp` as a connector | developers testing locally |
+| Sign-in | Wayforge sign-in page (OAuth), checked against the Studio team login | none, it runs as you |
+| Setup for the user | paste the link (steps on the Studio's **Connect AI** page) | Node, this folder, a config file |
 
 ## Tools
 
@@ -46,7 +54,30 @@ times: a call can take up to a minute, and when both servers are down the tool s
 later. Results are kept for 10 minutes, so a dry run and the real run download once. Map data is
 © OpenStreetMap contributors (ODbL), and that credit has to be shown wherever the map is shown.
 
-## Setup
+## Online (remote.mjs)
+
+`studio-web/deploy/setup-vm.sh` runs it on the team server as the `wayforge-mcp` service, and nginx
+sends `/mcp` and the sign-in addresses (`/authorize`, `/token`, `/register`, `/revoke`, `/login`,
+`/.well-known/oauth-*`) to it without the team login prompt, because it signs people in itself:
+
+1. The assistant registers itself (only Claude's callback addresses, or addresses on the user's own
+   machine, are accepted; `MCP_REDIRECTS` changes the list).
+2. The user signs in on our page with the Studio team login. The server checks it by asking
+   nginx (`LOGIN_CHECK_URL`, behind the same login), so there is one password; it refuses to start
+   if that address lets anyone in. 10 sign-in attempts per 15 minutes per address.
+3. The assistant gets a 1-hour access token and a 30-day refresh token (replaced on each use).
+   Tokens are stored as hashes in `mcp/data/auth.json`, which a new deploy keeps.
+
+Everyone who signs in sees every building, the same as the Studio site today. Per-company
+accounts need accounts in the Studio first.
+
+Try it locally (needs a login check: any address that answers 401 without the right Basic login):
+```
+PUBLIC_URL=http://localhost:3100 LOGIN_CHECK_URL=https://wayforgestudio.duckdns.org/api/health node remote.mjs
+claude mcp add --transport http wayforge http://localhost:3100/mcp
+```
+
+## Setup (on your own machine)
 
 ```
 cd wayforge/mcp

@@ -20,9 +20,10 @@ call npm.cmd install --no-audit --no-fund || goto :fail
 call npm.cmd run build || goto :fail
 popd
 
-echo == packing (engine source + website + Studio server + Kervin's API for the Navigator)
+echo == packing (engine source + website + Studio server + Kervin's API for the Navigator + MCP server)
 if exist "%TEMP%\studio-upload.tgz" del "%TEMP%\studio-upload.tgz"
-tar -czf "%TEMP%\studio-upload.tgz" core studio-web/package.json studio-web/dist studio-web/server/server.mjs studio-web/src/lib studio-web/deploy backend/package.json backend/package-lock.json backend/tsconfig.json backend/src navigator/dist || goto :fail
+rem mcp: the MCP server for AI assistants, without its packages (installed on the server) or its sign-ins (kept there)
+tar -czf "%TEMP%\studio-upload.tgz" --exclude=mcp/node_modules --exclude=mcp/data core studio-web/package.json studio-web/dist studio-web/server/server.mjs studio-web/src/lib studio-web/deploy backend/package.json backend/package-lock.json backend/tsconfig.json backend/src navigator/dist mcp tools/sit_surroundings.py || goto :fail
 
 echo == uploading
 scp "%TEMP%\studio-upload.tgz" %SERVER%:studio-upload.tgz || goto :fail

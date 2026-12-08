@@ -18,6 +18,9 @@
 #   9. (step 5 in the log) Kervin's API (wayforge/backend) as a service on 127.0.0.1:3000, and
 #      https://navigation.duckdns.org/api sent to it, so the Navigator reads what the Studio publishes,
 #      and puts the newest Navigator website (navigator/dist, built by deploy.bat) live
+#  10. (step 9 in the log) the MCP server for AI assistants (wayforge/mcp/remote.mjs, Ananthan's) as a
+#      service on 127.0.0.1:3100; nginx sends it /mcp and its sign-in addresses without the team login
+#      prompt, because it signs people in itself (checking the same team login)
 #
 # safe to run again after uploading a new version, it just updates everything.
 # an existing login, certificate and backups are kept.
@@ -26,30 +29,31 @@ set -euo pipefail
 ROOT="$HOME/wayforge"
 WEB="$ROOT/studio-web"
 PORT_API=8080       # the backend, only nginx talks to it
+PORT_MCP=3100       # the MCP server for AI assistants, only nginx talks to it
 LOGIN_FILE=/etc/nginx/studio.htpasswd   # team login for the site (made in step 5)
 LOGIN_USER=studio
 DOMAIN=wayforgestudio.duckdns.org       # https address (DuckDNS name pointing at this server)
 ACME_ROOT=/var/www/letsencrypt          # where certbot puts its domain-check files
 
-echo "== 1/9 packages"
+echo "== 1/10 packages"
 sudo apt-get update -qq
-sudo apt-get install -y -qq build-essential cmake ninja-build git ca-certificates nodejs npm nginx certbot >/dev/null
+sudo apt-get install -y -qq build-essential cmake ninja-build git ca-certificates nodejs npm nginx certbot python3 >/dev/null
 node -v; npm -v
 
-echo "== 2/9 building wf_cli (first time takes a few minutes)"
+echo "== 2/10 building wf_cli (first time takes a few minutes)"
 cmake -S "$ROOT/core" -B "$ROOT/build/linux-release" -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DWF_BUILD_TESTS=OFF -DWF_BUILD_VIEWER=OFF >/dev/null
 cmake --build "$ROOT/build/linux-release" --target wf_cli
 sudo install -m 755 "$ROOT/build/linux-release/Sandbox/wf_cli/wf_cli" /usr/local/bin/wf_cli
 wf_cli --version
 
-echo "== 3/9 website"
+echo "== 3/10 website"
 sudo mkdir -p /var/www/studio
 sudo rm -rf /var/www/studio/*
 sudo cp -r "$WEB/dist/." /var/www/studio/
 sudo chmod -R a+rX /var/www/studio
 
-echo "== 4/9 backend service"
+echo "== 4/10 backend service"
 mkdir -p "$WEB/server/data"
 sudo tee /etc/systemd/system/wayforge-studio.service >/dev/null <<UNIT
 [Unit]
@@ -74,7 +78,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now wayforge-studio >/dev/null
 sudo systemctl restart wayforge-studio
 
-echo "== 5/9 API for the Navigator (wayforge/backend, Kervin's)"
+echo "== 5/10 API for the Navigator (wayforge/backend, Kervin's)"
 # it reads published buildings from the Studio backend (127.0.0.1:$PORT_API) and runs wf_cli for
 # routes. only nginx talks to it. tsx runs the TypeScript straight away, no build step.
 API="$ROOT/backend"
@@ -140,7 +144,7 @@ if [ -f "$ROOT/navigator/dist/index.html" ]; then
   echo "Navigator live: $R"
 fi
 
-echo "== 6/9 team login"
+echo "== 6/10 team login"
 # first time only: make a random password, store its hash for nginx and the password itself in
 # ~/studio-login.txt (only team27 can read it). Change it later with:
 #   sudo htpasswd /etc/nginx/studio.htpasswd studio      (needs: sudo apt install apache2-utils)
@@ -156,7 +160,7 @@ fi
 sudo chown root:www-data "$LOGIN_FILE"
 sudo chmod 640 "$LOGIN_FILE"
 
-echo "== 7/9 nginx"
+echo "== 7/10 nginx"
 # compress JSON / JS / CSS (the campus map is ~12 MB of JSON, about 1.2 MB gzipped) and stop sending the nginx
 # version. if the main nginx.conf already sets any of these, nginx -t fails and the file is taken out again
 sudo tee /etc/nginx/conf.d/wayforge-gzip.conf >/dev/null <<'CONF'
@@ -192,6 +196,18 @@ location /api/published {
     auth_basic off;
     limit_except GET { deny all; }
     proxy_pass http://127.0.0.1:$PORT_API;
+}
+
+# the MCP server for AI assistants (wayforge/mcp): it signs people in itself (OAuth, checking the
+# same team login), so no login prompt here. /login is its sign-in form, the rest is OAuth and /mcp
+location ~ ^/(mcp|authorize|token|register|revoke|login)(/|\$)|^/\.well-known/oauth- {
+    auth_basic off;
+    proxy_pass http://127.0.0.1:$PORT_MCP;
+    proxy_set_header Host \$host;
+    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;   # its sign-in rate limit counts per address
+    proxy_set_header X-Forwarded-Proto \$scheme;
+    client_max_body_size 2M;
+    proxy_read_timeout 600s;       # OpenStreetMap downloads can take a few minutes
 }
 CONF
 
@@ -233,7 +249,7 @@ CONF
 sudo mkdir -p "$ACME_ROOT"
 write_nginx
 
-echo "== 8/9 https certificate for $DOMAIN"
+echo "== 8/10 https certificate for $DOMAIN"
 # first time only: get a free certificate from Let's Encrypt (it checks we own the domain by
 # fetching a file from $ACME_ROOT over port 80). certbot's own timer renews it automatically;
 # the hook below reloads nginx after each renewal so the new certificate is used.
@@ -248,7 +264,45 @@ sudo install -d /etc/letsencrypt/renewal-hooks/deploy
 printf '#!/bin/sh\nsystemctl reload nginx\n' | sudo tee /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh >/dev/null
 sudo chmod 755 /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
 
-echo "== 9/9 nightly backup"
+echo "== 9/10 MCP server for AI assistants (wayforge/mcp, Ananthan's)"
+# lets people add the Studio to Claude (or another assistant) by its link, https://$DOMAIN/mcp.
+# it checks the name and password people sign in with against the team login, by asking
+# https://$DOMAIN/api/health (behind that login), so there is still one password. it won't start
+# if that address lets anyone in. sign-ins are kept in $ROOT/mcp/data (not uploaded, so a new deploy
+# keeps them). after nginx and the certificate, because it needs both
+MCP="$ROOT/mcp"
+if [ -f "$MCP/package.json" ]; then
+  ( cd "$MCP" && npm ci --no-audit --no-fund --loglevel=error )
+  sudo tee /etc/systemd/system/wayforge-mcp.service >/dev/null <<UNIT
+[Unit]
+Description=Wayforge MCP server for AI assistants (sign-in, tools for the Studio buildings)
+After=network.target nginx.service wayforge-studio.service
+
+[Service]
+User=$USER
+WorkingDirectory=$MCP
+Environment=PORT=$PORT_MCP
+Environment=HOST=127.0.0.1
+Environment=PUBLIC_URL=https://$DOMAIN
+Environment=STUDIO_URL=http://127.0.0.1:$PORT_API
+Environment=LOGIN_CHECK_URL=https://$DOMAIN/api/health
+Environment=MCP_DATA=$MCP/data
+Environment=WF_PYTHON=/usr/bin/python3
+ExecStart=/usr/bin/node $MCP/remote.mjs
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now wayforge-mcp >/dev/null
+  sudo systemctl restart wayforge-mcp
+else
+  echo "no mcp/ uploaded, skipping (deploy.bat packs it)"
+fi
+
+echo "== 10/10 nightly backup"
 # runs deploy/backup-vm.sh every night at 19:00 server time (UTC) = 03:00 Singapore time.
 # grep -v drops the old line first, so running setup again doesn't add a second one.
 # (|| true: with no crontab yet, crontab -l and grep both "fail", which is fine here)
@@ -275,6 +329,18 @@ if curl -sf "http://127.0.0.1:$PORT_API/api/health"; then
   else
     echo "The Navigator API didn't start. Its last log lines:"
     sudo journalctl -u wayforge-api -n 25 --no-pager || true
+  fi
+  if [ -f "$ROOT/mcp/package.json" ]; then
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      if curl -sf "http://127.0.0.1:$PORT_MCP/.well-known/oauth-authorization-server" >/dev/null; then break; fi
+      sleep 1
+    done
+    if curl -sf "http://127.0.0.1:$PORT_MCP/.well-known/oauth-authorization-server" >/dev/null; then
+      echo "MCP server ok: AI assistants connect to https://$DOMAIN/mcp"
+    else
+      echo "The MCP server didn't start. Its last log lines:"
+      sudo journalctl -u wayforge-mcp -n 25 --no-pager || true
+    fi
   fi
   echo "Done. Open https://$DOMAIN"
 else

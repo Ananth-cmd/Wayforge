@@ -6,12 +6,17 @@
  * need a router library and it works from any static server
  *
  * \author Katie Lim
+ * \author Ananthan Elangovan (ananthan.e@digipen.edu)
+ *
+ * Contribution: Katie Lim 95%, Ananthan Elangovan 5%
+ *   - Ananthan: "Connect AI" page (#/connect)
  */
 import { useEffect, useState } from "react";
 import { api } from "./api/api.js";
 import BuildingsPage from "./pages/BuildingsPage.jsx";
 import UploadPage from "./pages/UploadPage.jsx";
 import EditorPage from "./pages/EditorPage.jsx";
+import ConnectPage from "./pages/ConnectPage.jsx";
 import Guide from "./components/Guide.jsx";
 
 const currentPath = () => window.location.hash.replace(/^#/, "") || "/";
@@ -46,6 +51,7 @@ export default function App() {
   if (m) page = <EditorPage key={m[1]} id={decodeURIComponent(m[1])} go={go} />;
   else if (path === "/new") page = <UploadPage go={go} />;
   else if (path === "/help") page = <div className="page help-page"><Guide /></div>;
+  else if (path === "/connect") page = <ConnectPage />;
   else page = <BuildingsPage go={go} />;
 
   // the editor has its own top bar (undo, save, publish), other pages share this one
@@ -58,6 +64,7 @@ export default function App() {
           <a href="#/" className={path === "/" ? "on" : ""}>Buildings</a>
           <a href="#/new" className={path === "/new" ? "on" : ""}>New building</a>
           <a href="#/help" className={path === "/help" ? "on" : ""} onClick={startTour}>How to use</a>
+          <a href="#/connect" className={path === "/connect" ? "on" : ""}>Connect AI</a>
         </nav>
         <span className={"backend " + api.mode} title={api.mode === "mock" ? "Data is kept in this browser" : "Connected to the server"}>
           {api.mode === "mock" ? "Offline demo data (no server running)" : "Connected to the Studio server"}
