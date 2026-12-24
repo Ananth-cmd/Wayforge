@@ -44,13 +44,16 @@ export function courtDetailPlacements(mass: MassBlock[]): CourtPart[] {
           const q = ring[(i + 1) % ring.length]
           return sum + p[0] * q[1] - q[0] * p[1]
         }, 0)
-        // Positive winding is the exterior. Skip courtyard holes.
-        if (area2 <= 0) continue
+        // Positive winding is the exterior, negative a courtyard. E5 is planted
+        // on every floor, E2 on the lower floors and E6 around its courtyard.
+        const name = block.name.toUpperCase(), courtyard = area2 <= 0
+        if (name === 'E6' ? !courtyard : courtyard || (name === 'E2' && low > 3.5 * FLOOR)) continue
         for (let i = 0; i < ring.length; i++) {
           const a = ring[i], b = ring[(i + 1) % ring.length]
           const dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz)
           if (len < 3) continue
           const ux = dx / len, uz = dz / len, nx = uz, nz = -ux
+          if (name === 'E2' && nx < -0.9) continue // green wall
           const yaw = Math.atan2(uz, ux)
           const add = (kind: CourtPart['kind'], s: number, y: number, w: number, h: number, d: number, offset: number, colour: string) => {
             parts.push({ block: block.name, kind, yaw, colour, size: [w, h, d],

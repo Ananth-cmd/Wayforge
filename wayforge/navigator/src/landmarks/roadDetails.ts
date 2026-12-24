@@ -1,8 +1,8 @@
 /*!
  * \file roadDetails.ts
- * \brief Draw subtle road and pavement edges in the 3D campus view.
+ * \brief Draw subtle road and pavement edges and dashed lane lines in the 3D campus view.
  * Uses the existing road centre lines and widths, in metres. The strips
- * are decorative surface edges, not surveyed kerbs or traffic markings.
+ * and lane lines are decorative, not surveyed kerbs or traffic markings.
  * AI declaration: ChatGPT assisted with implementation and comments.
  */
 import * as THREE from 'three'
@@ -14,6 +14,9 @@ type Strip = { corners: [Vec2, Vec2, Vec2, Vec2]; y: number; colour: string }
 const ROAD_EDGE = '#929da1'
 const PATH_EDGE = '#c9bea5'
 const CYCLE_EDGE = '#bba98d'
+const LANE = '#eef0ec'
+const LANE_WIDTH = 6 // roads at least this wide get a dashed line, metres
+const DASH = 3, DASH_EVERY = 9 // metres
 const PIECE = 2 // Short pieces allow the edges to stop near junctions.
 
 function distanceToSegment(p: Vec2, s: Segment): number {
@@ -48,6 +51,18 @@ export function roadEdgeStrips(roads: Site['roads']): Strip[] {
     // Avoid square edge caps at road endpoints; overlapping road segments
     // are also excluded below so junctions do not acquire false lane lines.
     const trim = Math.min(road ? 0.6 : 0.25, s.length / 4)
+    // True where a piece within `radius` of `mid` overlaps no other surface. Pieces on a road are tested against other
+    // roads only.
+    const clear = (mid: Vec2, radius: number) => !segments.some(o => {
+      if (o === s || (road && o.kind !== 'road')) return false
+      const reach = o.half + radius
+      if (mid[0] < Math.min(o.a[0], o.b[0]) - reach || mid[0] > Math.max(o.a[0], o.b[0]) + reach ||
+          mid[1] < Math.min(o.a[1], o.b[1]) - reach || mid[1] > Math.max(o.a[1], o.b[1]) + reach) return false
+      return distanceToSegment(mid, o) <= reach
+    })
+    if (road && s.half * 2 >= LANE_WIDTH) for (let start = 1; start + DASH < s.length; start += DASH_EVERY) {
+      if (clear(at(start + DASH / 2, 0), DASH / 2)) strips.push({ corners: [at(start, -0.15), at(start + DASH, -0.15), at(start + DASH, 0.15), at(start, 0.15)], y: -0.085, colour: LANE })
+    }
     for (const sign of [-1, 1]) {
       const d = sign * offset
       for (let start = trim; start < s.length - trim - 0.05; start += PIECE) {
@@ -56,14 +71,7 @@ export function roadEdgeStrips(roads: Site['roads']): Strip[] {
         // Bounding circle around the entire strip. Conservative: suppress
         // decoration anywhere it could overlap another road/path surface.
         const radius = Math.hypot((end - start) / 2, width / 2) + 0.12
-        const blocked = segments.some(o => {
-          if (o === s || (road && o.kind !== 'road')) return false
-          const reach = o.half + radius
-          if (mid[0] < Math.min(o.a[0], o.b[0]) - reach || mid[0] > Math.max(o.a[0], o.b[0]) + reach ||
-              mid[1] < Math.min(o.a[1], o.b[1]) - reach || mid[1] > Math.max(o.a[1], o.b[1]) + reach) return false
-          return distanceToSegment(mid, o) <= reach
-        })
-        if (blocked) continue
+        if (!clear(mid, radius)) continue
         strips.push({ corners: [at(start, d - width / 2), at(end, d - width / 2), at(end, d + width / 2), at(start, d + width / 2)],
           y: road ? -0.09 : -0.135, colour: road ? ROAD_EDGE : s.kind === 'cycle' ? CYCLE_EDGE : PATH_EDGE })
       }

@@ -2,6 +2,7 @@
  * \file buildingDetails.ts
  * \brief W1 library facade bands, projecting soffits, roof-edge canopy and upper columns.
  *
+ * The bands cover the middle part of W1 between its two beige wings (w1Core).
  * Uses the existing floor outlines. Only the exterior rendering changes;
  * floor plans, room positions and routing are left untouched.
  * Band dimensions are visual estimates, not architectural measurements.
@@ -9,8 +10,9 @@
  */
 import * as THREE from 'three'
 import type { MassBlock } from '../massing'
-import type { Vec2 } from '../types'
+import type { Building, Vec2 } from '../types'
 import { FLOOR } from '../campusTextures'
+import { facadeOf, wallPieces } from '../facades'
 
 const SLAT_STARTS = [0.3, 0.75, 1.2, 1.65, 2.1, 2.55]
 const SLAT_HEIGHT = 0.22
@@ -116,6 +118,25 @@ function makeStrip(ring: Vec2[], depth: number): Strip | null {
     }
   }
   return { ring, joins }
+}
+
+// Outline of the middle part of W1 on every storey: the quadrilateral between the balcony sections of its two long
+// walls. The top two storeys are left out, so the middle part is lower than the wings.
+export function w1Core(mass: MassBlock[], building: Building): MassBlock[] {
+  return mass.filter(b => b.name.toUpperCase() === 'W1').map(block => {
+    const fc = facadeOf(block.name, building), key = fc?.core?.key
+    const levels = [...block.levels].sort((a, b) => a.elev - b.elev).slice(0, -2).map(level => ({
+      ...level,
+      rings: level.rings.flatMap(ring => {
+        const parts = ring.flatMap((a, i) => {
+          const b = ring[(i + 1) % ring.length], len = length(sub(b, a)), part = wallPieces(fc, a, b, 'heart').find(p => p[2] === key)
+          return part ? [[part[0], part[1]].map(s => offset(a, sub(b, a), s / len))] : []
+        })
+        return parts.length === 2 ? [parts.flat()] : []
+      }),
+    }))
+    return { ...block, levels }
+  })
 }
 
 // Pure geometry generator: position triples in Three.js world coordinates.

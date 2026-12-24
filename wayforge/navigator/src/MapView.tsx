@@ -51,7 +51,7 @@ import { buildMassing, massInput } from './massing'
 import type { MassBlock } from './massing'
 import { drawnRoute } from './routeline'
 import { treesOf } from './surroundings'
-import { facadeOf, wallFacades } from './facades'
+import { facadeOf, wallFacades, wallPieces } from './facades'
 import FacadePatterns from './facadePatterns'
 import { furnish, FURN_H } from './interiors'
 import type { default as Campus3DComponent } from './Campus3D'
@@ -683,7 +683,7 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     for (const m of blocks) for (const L of m.levels) {
       // a colour picked in the Studio replaces the block's finish
       const own = building.blockColours?.[m.name]
-      const y0 = L.elev, y1 = L.elev + L.h - 0.15, fc = own ? undefined : facadeOf(m.name)
+      const y0 = L.elev, y1 = L.elev + L.h - 0.15, fc = own ? undefined : facadeOf(m.name, building)
       const faces: { d: number; el: React.ReactElement }[] = []
       L.rings.forEach((r, ri) => r.forEach((p, i) => {
         const q = r[(i + 1) % r.length], dx = q[0] - p[0], dz = q[1] - p[1], len = Math.hypot(dx, dz)
@@ -723,11 +723,11 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
       out.push(<g key={`${m.name}-${L.level}`} className={`m-mass fam-${fam}${fc ? ` fc fc-${fc.key}` : ''}${state}${own ? ' tint' : ''}`} style={style}>{faces.map(f => f.el)}<path className={`m-roof${top ? ' top' : ''}`} d={roof} fillRule="evenodd" />{sign}</g>)
     }
     return out
-  }, [massMode, mass, campus3d, yaw, centre, floor, bridgeTint, building.blockColours]) // eslint-disable-line
+  }, [massMode, mass, campus3d, yaw, centre, floor, bridgeTint, building.blockColours, building.blockFacades]) // eslint-disable-line
   // One wall of a block in the 3D campus view, from corner p along (ux, uz) for len metres, between heights y0 and
   // y1. A block with a finish gets its texture (facadePatterns.tsx), drawn in wall coordinates through a matrix that
   // maps metres along the wall and height to the screen, so windows stay on the wall and line up floor by floor; then
-  // the green end wall, curtain wall frame or edge stripe of the finish. Blocks without a finish (link bridges) get a
+  // the other finishes of the wall (wallPieces). Blocks without a finish (link bridges) get a
   // glass band with a vertical fin every 3 m.
   function faceDetail(fc: Facade | undefined, p: Vec2, ux: number, uz: number, len: number, y0: number, y1: number) {
     if (!fc) {
@@ -740,12 +740,9 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     }
     const u: V3 = [ux, 0, uz], [e, f] = proj([p[0], 0, p[1]]), h = y1 - y0
     const m = `matrix(${dot(u, right).toFixed(5)} ${(-dot(u, up)).toFixed(5)} ${right[1].toFixed(5)} ${(-up[1]).toFixed(5)} ${e.toFixed(3)} ${f.toFixed(3)})`
-    const w = Math.min(2.2, len * 0.12)
+    const pieces = wallPieces(fc, p, [p[0] + ux * len, p[1] + uz * len], fc.key)
     return <g transform={m}>
-      <rect x={0} y={y0} width={len} height={h} fill={`url(#wf-fc-${fc.key})`} />
-      {fc.greenEnds && len >= 6 && len <= 32 && <rect x={len * 0.15} y={y0} width={len * 0.7} height={h} fill="url(#wf-fc-green)" />}
-      {fc.frame && len >= 6 && <><rect x={0} y={y0} width={w} height={h} fill={fc.frame} /><rect x={len - w} y={y0} width={w} height={h} fill={fc.frame} /></>}
-      {fc.edgeStripe && len >= 4 && <rect x={len - 1.4} y={y0} width={0.8} height={h} fill={fc.edgeStripe} />}
+      {pieces.map(([s0, s1, k]) => <rect key={s0} x={s0} y={y0} width={s1 - s0} height={h} fill={k.startsWith('plain:') ? k.split(':')[1] : k === 'described' ? fc.wall[0] : `url(#wf-fc-${k})`} />)}
     </g>
   }
   const pinNode = pin && node.get(pin.node)?.level === floor ? pin : null

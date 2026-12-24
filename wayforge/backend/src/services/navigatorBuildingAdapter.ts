@@ -7,8 +7,9 @@
  * surfaces, points of interest, and navigation edges. Actual multi-floor input
  * still needs validation against a real building published by Studio.
  * Also exports data used for drawing only, not for routing: the span of each
- * door and window, an exterior flag per wall, and the file's "site" object
- * (ground, water, roads, neighbouring buildings and landmarks).
+ * door and window, an exterior flag per wall, the file's "site" object
+ * (ground, water, roads, neighbouring buildings and landmarks), and the
+ * colour and facade description of each block.
  *
  * Links: wfbLinks.ts; server.ts; navigator/src/types.ts
  *
@@ -16,7 +17,8 @@
  * \author Ananthan Elangovan (ananthan.e@digipen.edu)
  * Contribution: Kervin Ong Guan Cheng, Ananthan Elangovan
  *   - Kervin: Wayforge backend support and integration
- *   - Ananthan: door and window positions, outside walls, surroundings ("site")
+ *   - Ananthan: door and window positions, outside walls, surroundings ("site"),
+ *     block facade descriptions
  * AI declaration: ChatGPT assisted with refining documentation comments.
  * \date 2026-11-07
  */
@@ -51,6 +53,18 @@ export type NavigatorBuilding = {
     pois: { id: string; name: string; code: string; node: string; category: string; description: string; startingPoint: boolean }[];
     surroundings?: NavigatorSite;
     blockColours?: Record<string, string>; // block name (E2) -> "#rrggbb", set in the Studio. Drawing only
+    blockFacades?: Record<string, NavigatorFacade>; // block name (E2) -> exterior finish. Drawing only
+};
+
+// Exterior finish of a block, repeated on every floor. Colours are "#rrggbb", sizes metres.
+export type NavigatorFacade = {
+    wall: string;
+    windows?: { style: "separate" | "ribbon" | "full"; glass: string; frame: string; spacing: number; width: number; height: number; sill: number; staggered: boolean; hood?: string };
+    band?: { colour: string; height: number };
+    fins?: { colour: string; width: number; spacing: number };
+    slats?: { colour: string; height: number; spacing: number };
+    planting?: boolean;
+    roof?: string;
 };
 
 // Surroundings of the building in level coordinates (metres). Used for drawing only, not for routing.
@@ -182,6 +196,40 @@ function parseSite(v: unknown): NavigatorSite | undefined {
     };
 }
 
+const isColour = (v: unknown): v is string => typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v);
+const isBlock = (name: string) => /^[A-Za-z]{1,2}\d{1,2}$/.test(name);
+
+/**
+ * Parse one block's facade description (building.blockFacades in the .wfb).
+ * Only the wall colour is required: a block without it uses its built-in finish.
+ * A part without its colour or style is left out, missing sizes get a
+ * default, and every size is limited to fit a floor of floorHeight metres.
+ */
+function parseFacade(v: unknown, floorHeight: number): NavigatorFacade | undefined {
+    if (!object(v) || !isColour(v.wall)) return undefined;
+    const size = (x: unknown, usual: number, min: number, max: number) => Math.max(min, Math.min(max, number(x, usual)));
+    const out: NavigatorFacade = { wall: v.wall };
+    const { windows: w, band, fins, slats } = v;
+    if (object(w) && (w.style === "separate" || w.style === "ribbon" || w.style === "full")) {
+        const spacing = size(w.spacing, 3, 0.6, 12), sill = size(w.sill, 1, 0, floorHeight - 0.6);
+        out.windows = {
+            style: w.style, spacing, sill,
+            glass: isColour(w.glass) ? w.glass : "#7f95a0",
+            frame: isColour(w.frame) ? w.frame : "#eef0ed",
+            width: size(w.width, spacing / 2, 0.3, spacing - 0.2),
+            height: size(w.height, 2, 0.3, floorHeight - sill - 0.2),
+            staggered: w.staggered === true,
+            ...(isColour(w.hood) ? { hood: w.hood } : {})
+        };
+    }
+    if (object(band) && isColour(band.colour)) out.band = { colour: band.colour, height: size(band.height, 0.4, 0.05, floorHeight / 2) };
+    if (object(fins) && isColour(fins.colour)) { const width = size(fins.width, 0.2, 0.03, 1); out.fins = { colour: fins.colour, width, spacing: size(fins.spacing, 1.5, width + 0.1, 12) }; }
+    if (object(slats) && isColour(slats.colour)) { const height = size(slats.height, 0.2, 0.03, 1); out.slats = { colour: slats.colour, height, spacing: size(slats.spacing, 0.5, height + 0.05, floorHeight) }; }
+    if (v.planting === true) out.planting = true;
+    if (isColour(v.roof)) out.roof = v.roof;
+    return out;
+}
+
 /**
  * Convert one published Wayforge document into a Navigator Building.
  * Validates inputs, sorts levels by elevation, and builds floor geometry,
@@ -218,8 +266,15 @@ export function toNavigatorBuilding(input: unknown): NavigatorBuilding {
     // block colours from the Studio (Building details > Block > Colours), only well formed ones
     if (object(meta.blockColours)) {
         const colours = Object.fromEntries(Object.entries(meta.blockColours)
-            .filter((e): e is [string, string] => /^[A-Za-z]{1,2}\d{1,2}$/.test(e[0]) && typeof e[1] === "string" && /^#[0-9a-fA-F]{6}$/.test(e[1])));
+            .filter((e): e is [string, string] => isBlock(e[0]) && isColour(e[1])));
         if (Object.keys(colours).length) result.blockColours = colours;
+    }
+    if (object(meta.blockFacades)) {
+        const storey = Math.max(2, Math.min(6, floorHeight));
+        const facades = Object.fromEntries(Object.entries(meta.blockFacades).filter(([name]) => isBlock(name))
+            .map(([name, v]) => [name.toUpperCase(), parseFacade(v, storey)] as const)
+            .filter((e): e is [string, NavigatorFacade] => e[1] !== undefined));
+        if (Object.keys(facades).length) result.blockFacades = facades;
     }
 
     // Convert each .wfb level, keeping a map from original node IDs to positions.

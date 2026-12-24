@@ -1,6 +1,6 @@
 /*!
  * \file eastDetails.ts
- * \brief Physical facade frames for E1 and bronze fins for E3.
+ * \brief Physical facade frames for E1.
  * Extends the existing metre-based facade textures without changing floor
  * plans, routes or map labels. Dimensions are visual estimates.
  * AI declaration: ChatGPT assisted with implementation and comments.
@@ -25,7 +25,7 @@ export function eastDetailPlacements(mass: MassBlock[]): EastPart[] {
   const parts: EastPart[] = []
   for (const block of mass) {
     const name = block.name.toUpperCase()
-    if (name !== 'E1' && name !== 'E3') continue
+    if (name !== 'E1') continue
     for (const level of block.levels) {
       const low = level.elev, high = low + level.h
       if (!Number.isFinite(low) || !Number.isFinite(high) || high - low <= 2 * MARGIN) continue
@@ -54,41 +54,25 @@ export function eastDetailPlacements(mass: MassBlock[]): EastPart[] {
               size: [w, h, depth] })
           }
           const y = low + MARGIN, h = high - low - 2 * MARGIN
-          if (name === 'E1') {
-            // Match the white end frames in Campus3D.tsx; the glass tile
-            // starts at the origin of the entire edge, not the glass span.
-            const frame = len >= 6 ? Math.min(2.2, len * 0.12) : 0
-            const start = frame + MARGIN, end = len - frame - MARGIN
-            if (frame > 0) {
-              add(MARGIN, y, frame - MARGIN, h, 0.40, '#f1f3f4')
-              add(len - frame, y, frame - MARGIN, h, 0.40, '#f1f3f4')
-            }
-            // One physical mullion per 1.5 m curtain-wall texture repeat.
-            // Wider accent mullions every four panels help at campus scale.
-            for (let s = 1.5; s < end; s += 1.5) {
-              const major = Math.round(s / 1.5) % 4 === 0
-              const w = major ? 0.22 : 0.10
-              if (s - w / 2 < start || s + w / 2 > end) continue
-              add(s - w / 2, y, w, h, major ? 0.28 : 0.13, '#d9e4ec')
-            }
-            // Raised pale floor edge ties the vertical frames together.
-            const bandH = Math.min(0.30, h / 3)
-            if (end > start) add(start, high - MARGIN - bandH, end - start, bandH, 0.32, '#f1f3f4')
-          } else {
-            // The auditorium texture repeats every 6 m, with bronze fins
-            // at x=0.2, 0.8, ... and a light slit at 2.87..3.13 m.
-            // Keep the existing red edge stripe and the light slit clear.
-            const spans = len >= 4 ? [[MARGIN, len - 1.4], [len - 0.6, len - MARGIN]] : [[MARGIN, len - MARGIN]]
-            for (let tile = 0; tile * 6 < len; tile++) {
-              for (let j = 0; j < 10; j++) {
-                const local = 0.2 + j * 0.6, w = 0.20
-                if (local < 3.13 && local + w > 2.87) continue
-                const s = tile * 6 + local
-                if (!spans.some(([a0, b0]) => s >= a0 && s + w <= b0)) continue
-                add(s, y, w, h, 0.42, '#715843')
-              }
-            }
+          // Match the white end frames in Campus3D.tsx; the glass tile
+          // starts at the origin of the entire edge, not the glass span.
+          const frame = len >= 6 ? Math.min(2.2, len * 0.12) : 0
+          const start = frame + MARGIN, end = len - frame - MARGIN
+          if (frame > 0) {
+            add(MARGIN, y, frame - MARGIN, h, 0.40, '#f1f3f4')
+            add(len - frame, y, frame - MARGIN, h, 0.40, '#f1f3f4')
           }
+          // One physical mullion per 1.5 m curtain-wall texture repeat.
+          // Wider accent mullions every four panels help at campus scale.
+          for (let s = 1.5; s < end; s += 1.5) {
+            const major = Math.round(s / 1.5) % 4 === 0
+            const w = major ? 0.22 : 0.10
+            if (s - w / 2 < start || s + w / 2 > end) continue
+            add(s - w / 2, y, w, h, major ? 0.28 : 0.13, '#d9e4ec')
+          }
+          // Raised pale floor edge ties the vertical frames together.
+          const bandH = Math.min(0.30, h / 3)
+          if (end > start) add(start, high - MARGIN - bandH, end - start, bandH, 0.32, '#f1f3f4')
         }
       }
     }
@@ -126,6 +110,6 @@ export function addEastBuildingDetails(
   mesh.computeBoundingSphere()
   mesh.castShadow = true
   mesh.receiveShadow = true
-  mesh.name = 'Campus landmarks - E1 frames and E3 fins'
+  mesh.name = 'Campus landmarks - E1 frames'
   scene.add(mesh)
 }

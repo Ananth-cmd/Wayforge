@@ -42,6 +42,29 @@ export type Building = {
   pois: Poi[]
   surroundings?: Site
   blockColours?: Record<string, string> // block name (E2) -> "#rrggbb", picked in the Studio. Drawing only
+  blockFacades?: Record<string, FacadeSpec> // block name (E2) -> exterior finish. Drawing only
+}
+
+// Exterior finish of a block, repeated on every floor. Colours are "#rrggbb", sizes metres (see
+// "Block facades" in docs/fileformat.md). Values are validated and limited by the backend (navigatorBuildingAdapter.ts).
+export type FacadeSpec = {
+  wall: string
+  windows?: {
+    style: 'separate' | 'ribbon' | 'full' // single windows, one strip along the floor, or glass from floor to ceiling
+    glass: string
+    frame: string
+    spacing: number     // centre to centre of the windows, or between the frame posts of a strip or glass wall
+    width: number       // separate windows only
+    height: number      // separate and ribbon
+    sill: number        // height of the glass above the floor; separate and ribbon
+    staggered: boolean  // separate windows only: every second floor moved along by half a spacing
+    hood?: string       // separate windows only: colour of a sunshade box over each window
+  }
+  band?: { colour: string; height: number }                  // floor slab edge
+  fins?: { colour: string; width: number; spacing: number }  // upright strips
+  slats?: { colour: string; height: number; spacing: number } // level strips
+  planting?: boolean  // plants along the foot of each floor
+  roof?: string
 }
 
 // Surroundings of the building (the .wfb "site" object) in level coordinates, metres. Drawn here; the engine already

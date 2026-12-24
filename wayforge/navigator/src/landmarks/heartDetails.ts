@@ -1,14 +1,17 @@
 /*!
  * \file heartDetails.ts
- * \brief Raised window hoods for the W3, W5 and W6 campus blocks.
+ * \brief Raised window hoods for the W1, W3, W5 and W6 campus blocks.
  * Uses the existing heart texture's metre-based window layout, and avoids
- * the green wall sections. Geometry is decorative, not navigation data.
+ * the green walls and the balconies (wallPieces in facades.ts).
+ * Geometry is decorative, not navigation data.
  * Hood projection depths are visual estimates, not surveyed measurements.
  * AI declaration: ChatGPT assisted with implementation and comments.
  */
 import * as THREE from 'three'
 import type { MassBlock } from '../massing'
 import { FLOOR } from '../campusTextures'
+import { facadeOf, wallPieces } from '../facades'
+import type { Building } from '../types'
 
 type Own = <T extends { dispose: () => void }>(resource: T) => T
 export type HoodPart = {
@@ -19,7 +22,7 @@ export type HoodPart = {
   colour: string
 }
 
-const BLOCKS = new Set(['W3', 'W5', 'W6'])
+const BLOCKS = new Set(['W1', 'W3', 'W5', 'W6'])
 const TILE_WIDTH = 6
 const TILE_HEIGHT = 2 * FLOOR
 const EMBED = 0.025
@@ -27,10 +30,11 @@ const MARGIN = 0.06
 // Same staggered window coordinates as the heart tile in campusTextures.ts.
 const WINDOWS = [[0.4, 1], [3.4, 1], [1.9, FLOOR + 1], [4.4, FLOOR + 1]]
 
-export function heartHoodPlacements(mass: MassBlock[]): HoodPart[] {
+export function heartHoodPlacements(mass: MassBlock[], building: Building): HoodPart[] {
   const parts: HoodPart[] = []
   for (const block of mass) {
     if (!BLOCKS.has(block.name.toUpperCase())) continue
+    const fc = facadeOf(block.name, building)
     for (const level of block.levels) {
       const low = level.elev, high = low + level.h
       if (!Number.isFinite(low) || !Number.isFinite(high) || high <= low) continue
@@ -49,10 +53,9 @@ export function heartHoodPlacements(mass: MassBlock[]): HoodPart[] {
           const ux = dx / len, uz = dz / len
           const nx = uz, nz = -ux
           const yaw = Math.atan2(uz, ux)
-          // Match Campus3D's greenEnds rule exactly. The UV origin remains
-          // the start of the whole edge even for the smaller wall sections.
-          const spans = len >= 6 && len <= 32
-            ? [[0, len * 0.15], [len * 0.85, len]] : [[0, len]]
+          // Only the parts of the wall that carry the heart texture. The UV
+          // origin remains the start of the whole edge.
+          const spans = wallPieces(fc, a, b, 'heart').filter(p => p[2] === 'heart')
           const add = (x: number, y: number, w: number, h: number, depth: number, colour: string) => {
             const s = x + w / 2, offset = depth / 2 - EMBED
             parts.push({ block: block.name, yaw, colour,
@@ -69,9 +72,9 @@ export function heartHoodPlacements(mass: MassBlock[]): HoodPart[] {
                 if (!spans.some(([lo, hi]) => x - 0.28 >= lo + MARGIN && x + 1.74 <= hi - MARGIN)) continue
                 // Top and both side pieces match the painted hood dimensions.
                 // The right side projects further, as in the existing texture.
-                add(x - 0.28, y + 2.10, 2.0, 0.48, 0.70, '#d2412c')
-                add(x - 0.28, y - 0.15, 0.14, 2.25, 0.30, '#b8382a')
-                add(x + 1.40, y - 0.15, 0.34, 2.25, 0.70, '#a9311f')
+                add(x - 0.28, y + 2.10, 2.0, 0.48, 0.38, '#f7f5f0')
+                add(x - 0.28, y - 0.15, 0.14, 2.25, 0.22, '#ebe7de')
+                add(x + 1.40, y - 0.15, 0.20, 2.25, 0.38, '#b8402e')
               }
             }
           }
@@ -85,10 +88,10 @@ export function heartHoodPlacements(mass: MassBlock[]): HoodPart[] {
 export function addHeartBuildingDetails(
   scene: THREE.Scene,
   mass: MassBlock[],
-  blockColours: Record<string, string> | undefined,
+  building: Building,
   own: Own,
 ) {
-  const parts = heartHoodPlacements(mass)
+  const parts = heartHoodPlacements(mass, building)
   if (!parts.length) return
   const geometry = own(new THREE.BoxGeometry(1, 1, 1))
   const material = own(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.82 }))
@@ -102,7 +105,7 @@ export function addHeartBuildingDetails(
     matrix.compose(pos, rotation, scale)
     mesh.setMatrixAt(i, matrix)
     colour.set(part.colour)
-    const tint = blockColours?.[part.block]
+    const tint = building.blockColours?.[part.block]
     if (tint) colour.multiply(tintColour.set(tint))
     mesh.setColorAt(i, colour)
   })
@@ -111,6 +114,6 @@ export function addHeartBuildingDetails(
   mesh.computeBoundingSphere()
   mesh.castShadow = true
   mesh.receiveShadow = true
-  mesh.name = 'Campus landmarks - W3 W5 W6 raised window hoods'
+  mesh.name = 'Campus landmarks - W1 W3 W5 W6 raised window hoods'
   scene.add(mesh)
 }

@@ -33,6 +33,8 @@ Example: `studio-web/public/samples/sit-punggol.wfb` (built by `tools/build_sit_
 | building.unitsPerMetre | always 1 (metres) |
 | building.latitude, longitude | where point (0, 0) of the plan is on the map, in degrees. Both 0 means not set. Accurate to about 1 m |
 | building.heading | which way "up" on the plan faces, in degrees clockwise from north |
+| building.blockColours | optional. Colour of each block in the Navigator's 3D campus: { "E2": "#rrggbb" } |
+| building.blockFacades | optional. Exterior finish of each block: { "E2": { ... } }, see "Block facades" below |
 | source.file | picture or SVG it came from |
 | source.pixelsPerMetre | picture scale used |
 | source.rectified | true if the photo was straightened |
@@ -113,6 +115,43 @@ any building with a location.
 | buildings | neighbouring buildings: { name, kind, levels, polygon } |
 | landmarks | named points to find your way by: { name, kind, pos }. kind: mrt, bus, food, shop, park |
 | bridges | colours of link bridges: { room, level, colour } with the bridge's room id and "#rrggbb" |
+
+## Block facades (optional)
+`building.blockFacades` describes the outside of a block, and the Navigator draws the block's walls
+from it in the 3D campus. A block without a description uses its built-in finish. The block name is the
+part of the room codes before the dash ("E6" in "E6-02-01"). It is drawing only.
+
+```
+"blockFacades": {
+  "E6": {
+    "wall": "#f3f3f0",
+    "windows": { "style": "ribbon", "glass": "#7f95a0", "spacing": 1.5, "sill": 1.35, "height": 1.95 },
+    "band": { "colour": "#ffffff", "height": 0.5 },
+    "planting": true
+  }
+}
+```
+Colours are "#rrggbb", sizes metres. The pattern repeats on every floor, and the window spacing
+is adjusted so that only whole windows are drawn. Only `wall` is required.
+
+| Field | Meaning |
+|---|---|
+| wall | main wall colour |
+| windows.style | separate (single windows), ribbon (one strip along the floor) or full (glass from floor to ceiling) |
+| windows.glass, frame | colours |
+| windows.spacing | distance between windows, or between the frame posts of a ribbon or glass wall |
+| windows.width | separate only |
+| windows.height, sill | size of the glass and its height above the floor. Not used by full |
+| windows.staggered | separate only. true moves every second floor along by half a spacing |
+| windows.hood | separate only. Colour of a sunshade box over each window |
+| band | edge of the floor slab: { colour, height } |
+| fins | upright strips: { colour, width, spacing } |
+| slats | level strips: { colour, height, spacing } |
+| planting | true for plants along the foot of each floor |
+| roof | roof colour |
+
+The backend checks the values when it hands the building to the Navigator: a part without its colour
+is left out, and sizes that don't fit on a floor are limited.
 
 ## Rules
 - Ids are short (w12, o3, r5) so the file is easy to read.

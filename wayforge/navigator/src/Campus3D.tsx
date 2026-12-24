@@ -18,8 +18,9 @@
  * when the camera, the size, the floor or the page visibility changes. The
  * current floor of every block is outlined in teal. A colour picked for a
  * block in the Studio (Building.blockColours) tints that block's walls and
- * roof edge. If WebGL is not available, onFail() is called and the map keeps
- * its own drawing.
+ * roof edge. A block the building describes itself (Building.blockFacades) is
+ * textured from that description, without the hand-made landmark details. If
+ * WebGL is not available, onFail() is called and the map keeps its own drawing.
  *
  * Coordinates: the map's plan [x, z] (z north) becomes three.js (x, y, -z).
  *
@@ -45,13 +46,13 @@
 
 import { useEffect, useRef } from 'react'
 import * as THREE from 'three'
-import type { Building, Vec2 } from './types'
+import type { Building, FacadeSpec, Vec2 } from './types'
 import type { MassBlock } from './massing'
-import { facadeOf } from './facades'
-import { campusTextures, bridgeTexture } from './campusTextures'
+import { facadeOf, neighbourLook, wallPieces } from './facades'
+import { campusTextures, bridgeTexture, describedTexture, COURT_BAND, DESCRIBED_FLOORS } from './campusTextures'
 import type { Tile } from './campusTextures'
-import { treesOf } from './surroundings'
-import { addW1BuildingDetails } from './landmarks/buildingDetails'
+import { streetTreesOf, treesOf } from './surroundings'
+import { addW1BuildingDetails, w1Core } from './landmarks/buildingDetails'
 import { addBridgeDetails } from './landmarks/bridgeDetails'
 import { addHeartBuildingDetails } from './landmarks/heartDetails'
 import { addEastBuildingDetails } from './landmarks/eastDetails'
@@ -82,6 +83,7 @@ type Props = {
 const AREA: Record<string, string> = { water: '#8fc1dc', grass: '#cfe3bb', park: '#c2dcab', trees: '#b4d39f', plaza: '#ece5d5' }
 const ROAD: Record<string, string> = { road: '#a9b1b5', path: '#eee5cf', cycle: '#d9c7aa'}
 const CANOPY = 0.9    // roof edge height above the top floor on the Campus Heart blocks, metres
+const NB_FLOOR = 3.6  // storey height of the neighbouring buildings, metres
 const PARAPET = 0.5   // roof edge height above the top floor on the other blocks, metres
 const SETTLE = 700    // ms without a camera change before the campus is redrawn at full resolution
 
@@ -98,15 +100,26 @@ const inPoly = (x: number, z: number, poly: Vec2[]) => {
 class Bucket {
   pos: number[] = []; nor: number[] = []; uv: number[] = []
   // Upright quad over the plan edge a-b from height y0 to y1, facing out (the filled side of the outline is on the
-  // left of a-b). u runs along the wall from s0 metres, v with the height; both divided by the tile size.
-  wall(a: Vec2, b: Vec2, y0: number, y1: number, s0: number, w: number, h: number) {
+  // left of a-b). u runs along the wall from s0 metres, v with the height above `base`; both divided by the tile size.
+  wall(a: Vec2, b: Vec2, y0: number, y1: number, s0: number, w: number, h: number, base = 0) {
     const dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz)
     if (len < 0.02 || y1 <= y0) return
     const n = [dz / len, 0, dx / len]
     const A = [a[0], y0, -a[1]], B = [b[0], y0, -b[1]], C = [b[0], y1, -b[1]], D = [a[0], y1, -a[1]]
-    const u0 = s0 / w, u1 = (s0 + len) / w, v0 = y0 / h, v1 = y1 / h
+    const u0 = s0 / w, u1 = (s0 + len) / w, v0 = (y0 - base) / h, v1 = (y1 - base) / h
     const uvs = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]
     for (const i of [0, 1, 2, 0, 2, 3]) { this.pos.push(...[A, B, C, D][i]); this.nor.push(...n); this.uv.push(...uvs[i]) }
+  }
+  // Slab edge along the wall a-b, from height y0 to y1, projecting `d` metres: front, top and underside. Extended by
+  // `d` at both ends so that adjacent edges meet at the corners.
+  ledge(a: Vec2, b: Vec2, y0: number, y1: number, d: number) {
+    const dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz)
+    if (len < 0.5 || y1 <= y0) return
+    const ux = dx / len, uz = dz / len, nx = uz, nz = -ux
+    const at = (p: Vec2, along: number, out: number): Vec2 => [p[0] + ux * along + nx * out, p[1] + uz * along + nz * out]
+    const p = at(a, -d, d), q = at(b, d, d), r = at(b, d, 0), s = at(a, -d, 0)
+    this.wall(p, q, y0, y1, 0, 1, 1); this.wall(s, p, y0, y1, 0, 1, 1); this.wall(q, r, y0, y1, 0, 1, 1)
+    for (const [y, n] of [[y1, 1], [y0, -1]]) for (const k of [p, q, r, p, r, s]) { this.pos.push(k[0], y, -k[1]); this.nor.push(0, n, 0); this.uv.push(0, 0) }
   }
   // Flat polygon (outline and holes) at height y, uv in metres divided by the tile size.
   flat(outline: Vec2[], holes: Vec2[][], y: number, w: number, h: number) {
@@ -255,33 +268,40 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     // ---- campus blocks and link bridges ----
     const box = new THREE.Box3()
     for (const m of mass) {
-      const fc = facadeOf(m.name), isBridge = /^BR/i.test(m.name)
+      const fc = facadeOf(m.name, building), isBridge = /^BR/i.test(m.name)
       const tint = building.blockColours?.[m.name] // colour picked for the block in the Studio
       const tinted = (k: string) => (tint ? `${k}|${tint}` : k)
-      // Use glass as the backing surface for W1's physical red slats.
-      let key = m.name.toUpperCase() === 'W1'
-          ? 'tower'
-          : (fc?.key ?? 'court')
+      let key = fc?.key ?? 'court'
       if (isBridge) { const c = bridgeColour.get(m.name.toUpperCase()) ?? '#c9ccc6'; key = `bridge:${c}`; if (!tiles.has(key)) tiles.set(key, bridgeTexture(c)) }
+      const described = fc?.spec && describedTexture(fc.spec, building.floorHeight)
+      if (described) { key = `described:${m.name}`; tiles.set(key, described) }
       m.levels.forEach((L, li) => {
         const top = li === m.levels.length - 1
         const y0 = L.elev, y1 = L.elev + L.h
         for (const r of L.rings) r.forEach((p, i) => {
           const q = r[(i + 1) % r.length], len = Math.hypot(q[0] - p[0], q[1] - p[1])
           if (len < 0.05) return
+          if (described) {
+            // whole windows only: the spacing is stretched to fill the wall, and the tile is scaled to the storey height
+            const n = Math.round(len / described.bay), w = n ? (described.w * len) / (n * described.bay) : described.w
+            const single = fc?.spec?.windows?.style === 'separate' && !n
+            bucket(tinted(single ? `plain:${fc!.wall[0]}:0.85:0` : key)).wall(p, q, y0, y1, 0, w, DESCRIBED_FLOORS * L.h, y0 - (li % DESCRIBED_FLOORS) * L.h)
+          }
+          // projecting slab edges, on every storey above the ground floor
+          const band = described ? fc?.spec?.band : fc?.key === 'court' ? { colour: '#eceeee', height: COURT_BAND } : undefined
+          if (band && li > 0 && len >= 2) bucket(tinted(`plain:${band.colour}:0.7:0`)).ledge(p, q, y0, y0 + band.height, 0.45)
           const at = (s: number): Vec2 => [p[0] + ((q[0] - p[0]) * s) / len, p[1] + ((q[1] - p[1]) * s) / len]
-          // wall pieces as [from, to, material], in metres along the wall
-          let pieces: [number, number, string][] = [[0, len, key]]
-          if (fc?.greenEnds && len >= 6 && len <= 32) pieces = [[0, len * 0.15, key], [len * 0.15, len * 0.85, 'green'], [len * 0.85, len, key]]
-          else if (fc?.frame && len >= 6) { const w = Math.min(2.2, len * 0.12); pieces = [[0, w, `plain:${fc.frame}:0.5:0.2`], [w, len - w, key], [len - w, len, `plain:${fc.frame}:0.5:0.2`]] }
-          else if (fc?.edgeStripe && len >= 4) pieces = [[0, len - 1.4, key], [len - 1.4, len - 0.6, `plain:${fc.edgeStripe}:0.6:0`], [len - 0.6, len, key]]
-          for (const [s0, s1, k] of pieces) { const [w, h] = sizeOf(k); bucket(tinted(k)).wall(at(s0), at(s1), y0, y1, s0, w, h) }
+          for (const [s0, s1, name] of described ? [] : wallPieces(fc, p, q, key)) {
+            const k = name === 'hub' ? 'tower' : name // glass behind the red balconies of W1 (addW1BuildingDetails)
+            const [w, h] = sizeOf(k)
+            bucket(tinted(k)).wall(at(s0), at(s1), y0, y1, s0, w, h)
+          }
           // roof edge: CANOPY high on the Campus Heart blocks (white roof canopy), PARAPET high elsewhere
-          if (top) bucket(tinted(`plain:${fc?.rim ?? '#d6d8d3'}:0.7:0`)).wall(p, q, y1, y1 + (fc?.key === 'heart' || fc?.key === 'hub' ? CANOPY : PARAPET), 0, 1, 1)
+          if (top) bucket(tinted(`plain:${fc?.rim ?? '#d6d8d3'}:0.7:0`)).wall(p, q, y1, y1 + (fc?.key === 'heart' ? CANOPY : PARAPET), 0, 1, 1)
           box.expandByPoint(new THREE.Vector3(p[0], y1, -p[1]))
         })
         for (const { outer, holes } of outlines(L.rings)) {
-          if (top && !isBridge) bucket('pv').flat(outer, holes, y1 + 0.02, ...sizeOf('pv'))
+          if (top && !isBridge && !fc?.spec?.roof) bucket('pv').flat(outer, holes, y1 + 0.02, ...sizeOf('pv'))
           else bucket(`plain:${isBridge ? bridgeColour.get(m.name.toUpperCase()) ?? '#c9ccc6' : fc?.roof ?? '#eceeea'}:0.8:0`).flat(outer, holes, y1 + 0.02, 1, 1)
         }
       })
@@ -291,8 +311,36 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     for (const nb of site?.buildings ?? []) {
       const h = Math.min(50, nb.levels * 3.6), ccw = nb.polygon.reduce((a, p, i) => { const q = nb.polygon[(i + 1) % nb.polygon.length]; return a + p[0] * q[1] - q[0] * p[1] }, 0) > 0
       const ring = ccw ? nb.polygon : [...nb.polygon].reverse()
-      ring.forEach((p, i) => { const q = ring[(i + 1) % ring.length]; bucket('office').wall(p, q, 0, h, 0, ...sizeOf('office')) })
-      bucket('plain:#e4e7e2:0.85:0').flat(ring, [], h, 1, 1)
+      const { spec, ledge, ends } = neighbourLook(nb), storeys = Math.max(1, Math.round(h / NB_FLOOR))
+      const tile = (s: FacadeSpec) => { const k = `neighbour:${s.wall}`, t = describedTexture(s, NB_FLOOR); tiles.set(k, t); return { k, t } }
+      const face = tile(spec), end = ends && tile(ends)
+      const longest = Math.max(...ring.map((p, i) => { const q = ring[(i + 1) % ring.length]; return Math.hypot(q[0] - p[0], q[1] - p[1]) }))
+      const rim = `plain:${spec.band?.colour ?? '#59636e'}:0.75:0`
+      ring.forEach((p, i) => {
+        const q = ring[(i + 1) % ring.length], len = Math.hypot(q[0] - p[0], q[1] - p[1])
+        if (len < 0.05) return
+        const at = (s: number): Vec2 => [p[0] + ((q[0] - p[0]) * s) / len, p[1] + ((q[1] - p[1]) * s) / len]
+        // an end finish continues around the corner, over the last 12% of the long walls
+        const long = len > longest * 0.5, turn = end && long ? len * 0.12 : 0
+        for (const [s0, s1, f] of end && !long ? [[0, len, end] as const] : end ? [[0, turn, end] as const, [turn, len - turn, face] as const, [len - turn, len, end] as const] : [[0, len, face] as const]) {
+          // whole windows only, as on the described blocks
+          const l = s1 - s0, n = Math.max(1, Math.round(l / f.t.bay))
+          bucket(f.k).wall(at(s0), at(s1), 0, h, 0, (f.t.w * l) / (n * f.t.bay), DESCRIBED_FLOORS * (h / storeys))
+        }
+        if (ledge && spec.band && (long || !end) && len > 2 * turn + 2) for (let s = 1; s < storeys; s++) {
+          const y = (s * h) / storeys
+          bucket(rim).ledge(at(turn && turn + ledge), at(len - (turn && turn + ledge)), y, y + spec.band.height, ledge)
+        }
+        bucket(rim).wall(p, q, h, h + PARAPET * 2, 0, 1, 1)
+      })
+      bucket('plain:#d3d5d1:0.85:0').flat(ring, [], h, 1, 1)
+      // plant room in the middle of the roof
+      const c: Vec2 = [ring.reduce((a, p) => a + p[0], 0) / ring.length, ring.reduce((a, p) => a + p[1], 0) / ring.length]
+      if (nb.levels > 4 && inPoly(c[0], c[1], ring)) {
+        const room = ring.map(p => [c[0] + (p[0] - c[0]) * 0.45, c[1] + (p[1] - c[1]) * 0.45] as Vec2)
+        room.forEach((p, i) => bucket('plain:#8f969b:0.7:0.1').wall(p, room[(i + 1) % room.length], h, h + 3.2, 0, 1, 1))
+        bucket('plain:#c3c7c6:0.85:0').flat(room, [], h + 3.2, 1, 1)
+      }
     }
 
     const group = new THREE.Group()
@@ -303,23 +351,26 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     }
     scene.add(group)
 
-    // Add W1 landmark geometry before the static shadows and reflections are captured.
-    addW1BuildingDetails(scene, mass, building.blockColours?.W1, own)
+    // Landmark details are made for the finishes in facades.ts, so blocks with their own description are left out.
+    const listed = mass.filter(m => !facadeOf(m.name, building)?.spec)
+
+    // Add the red balconies of W1 before the static shadows and reflections are captured.
+    addW1BuildingDetails(scene, w1Core(listed, building), building.blockColours?.W1, own)
 
     // Add physical structural details to the link bridges.
     addBridgeDetails(scene, mass, bridgeColour, building.blockColours, own)
 
-    // Add physical window hoods to W3, W5 and W6.
-    addHeartBuildingDetails(scene, mass, building.blockColours, own)
+    // Add physical window hoods to W1, W3, W5 and W6.
+    addHeartBuildingDetails(scene, listed, building, own)
 
-    // Add architectural details to E1 and E3.
-    addEastBuildingDetails(scene, mass, building.blockColours, own)
+    // Add the frames of E1.
+    addEastBuildingDetails(scene, listed, building.blockColours, own)
 
     // Add physical planter ledges and vegetation to E2, E5 and E6.
-    addCourtBuildingDetails(scene, mass, building.blockColours, own, touch)
+    addCourtBuildingDetails(scene, listed, building.blockColours, own, touch)
 
-    // Add projecting roof canopies to W3, W5 and W6.
-    addHeartRoofDetails(scene, mass, building.blockColours, own)
+    // Add projecting roof canopies to W1, W3, W5 and W6.
+    addHeartRoofDetails(scene, listed, building.blockColours, own)
 
     // ---- ground, areas, roads ----
     let groundMesh: THREE.Mesh | null = null
@@ -372,7 +423,7 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
 
       // trees: trunk and crown
       // Render varied tree models using existing tree positions.
-      addVegetationDetails(scene, treesOf(building), own)
+      addVegetationDetails(scene, [...treesOf(building), ...streetTreesOf(building)], own)
 
       // Add physical MRT station landmark details.
       addMrtDetails(scene, building, own)
@@ -411,27 +462,28 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     const cubeRT = own(new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType }))
     const cubeCam = new THREE.CubeCamera(1, extent * 4, cubeRT)
     cubeCam.position.set(centre.x, 25, centre.z)
-    renderer.shadowMap.needsUpdate = true
-    // Include daylight in the campus reflection capture
-    // instead of leaving the empty background dark.
-    const previousBackground = scene.background
+    const captureReflections = () => {
+      renderer.shadowMap.needsUpdate = true
+      // Include daylight in the campus reflection capture
+      // instead of leaving the empty background dark.
+      const previousBackground = scene.background
 
-    try {
-        scene.background = new THREE.Color('#c8d9e5')
-        cubeCam.update(renderer, scene)
-    } finally {
-        scene.background = previousBackground
+      try {
+          scene.background = new THREE.Color('#c8d9e5')
+          cubeCam.update(renderer, scene)
+      } finally {
+          scene.background = previousBackground
+      }
+      const campusEnv = own(pmrem.fromCubemap(cubeRT.texture).texture)
+      for (const m of reflective) { m.envMap = campusEnv; m.envMapIntensity = 0.8; m.needsUpdate = true }
     }
-    const campusEnv = own(pmrem.fromCubemap(cubeRT.texture).texture)
-    for (const m of reflective) { m.envMap = campusEnv; m.envMapIntensity = 0.8; m.needsUpdate = true }
-    pmrem.dispose()
 
     // ---- phones: bake the lit ground once ----
     // The ground fills most of the view and is the most expensive thing drawn: every pixel of it runs the full lit
     // material (sun, shadows, sky light). Nothing about it changes - static sun, static shadows, a matte surface that
     // looks the same from any angle - so on touch devices it is rendered once, from straight above, into a texture,
     // and drawn from then on as that texture with no lighting. Desktop keeps the live material.
-    if (touch && groundMesh && site) bakeGround(renderer, scene, groundMesh, site.bounds, own)
+    const bake = () => { if (touch && groundMesh && site) bakeGround(renderer, scene, groundMesh, site.bounds, own) }
 
     // ---- outline of the current floor ----
     const outline = new THREE.Group()
@@ -440,6 +492,7 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 20000)
     camera.matrixAutoUpdate = false
     const basis = new THREE.Matrix4(), r3 = new THREE.Vector3(), u3 = new THREE.Vector3(), b3 = new THREE.Vector3(), p3 = new THREE.Vector3()
+    let ready = false, disposed = false
     let shownFloor = -1, first = true, sizeW = 0, sizeH = 0
     const outlineMat = own(new THREE.LineBasicMaterial({ color: 0x0b7a6b }))
     const showRenderStats = new URLSearchParams(
@@ -450,7 +503,7 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     let lastKey = '', lastMove = -Infinity, settle = 0
     const draw = () => {
       const { floor: fl, view: v, width: w, height: h, visible: vis } = latest.current
-      if (!vis || w < 2 || h < 2) return
+      if (!ready || !vis || w < 2 || h < 2) return
       // MapView re-renders for things that do not move the campus (labels settling, panels): skip identical frames
       const key = `${fl}|${w}|${h}|${v.vw}|${v.vh}|${v.at}|${v.right}|${v.up}|${v.centre}`
       if (key === lastKey) return
@@ -507,18 +560,39 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     let raf = 0
     const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw() }) }
     st.current = { renderer, scene, camera, outline, draw: schedule }
-    schedule()
+    // Shader compilation can take seconds, and a render that needs an unfinished program blocks the page. Programs are
+    // therefore requested in advance and polled until complete; the map shows its own drawing in the meantime. Render
+    // targets and the screen use different programs, so each is compiled separately.
+    const compile = async (target: THREE.WebGLRenderTarget | null) => {
+      renderer.setRenderTarget(target)
+      renderer.compile(scene, camera)
+      renderer.setRenderTarget(null)
+      const programs = () => (renderer.info.programs ?? []) as unknown as { isReady: () => boolean }[]
+      while (!disposed && !programs().every(p => p.isReady())) await new Promise(r => setTimeout(r, 16))
+    }
+    const prepare = async () => {
+      await compile(cubeRT)
+      if (disposed) return
+      captureReflections()
+      bake()
+      await compile(null)
+      if (disposed) return
+      ready = true
+      schedule()
+    }
+    prepare().catch(() => { if (!disposed) cb.current.onFail() })
     const redraw = () => { if (!document.hidden) { sizeW = 0; lastKey = ''; schedule() } } // redraw when the page becomes visible again
     document.addEventListener('visibilitychange', redraw)
 
     return () => {
+      disposed = true
       document.removeEventListener('visibilitychange', redraw)
       cancelAnimationFrame(raf)
       clearTimeout(settle)
       st.current = null
       for (const c of outline.children) (c as THREE.LineSegments).geometry.dispose()
       for (const x of owned) x.dispose()
-      renderer.dispose(); renderer.forceContextLoss(); renderer.domElement.remove()
+      pmrem.dispose(); renderer.dispose(); renderer.forceContextLoss(); renderer.domElement.remove()
     }
   }, [building, mass])
 

@@ -1,6 +1,6 @@
 /*!
  * \file roofDetails.ts
- * \brief Projecting white roof-edge caps for W3, W5 and W6.
+ * \brief Projecting white roof-edge caps for W1, W3, W5 and W6.
  * Extends the existing 0.9 m parapet, preserving the original roof and solar panels.
  * Dimensions are visual estimates, not surveyed geometry.
  * AI declaration: ChatGPT assisted with implementation and comments.
@@ -9,7 +9,7 @@ import * as THREE from 'three'
 import type { MassBlock } from '../massing'
 import type { Vec2 } from '../types'
 
-const HEART_BLOCKS = new Set(['W3', 'W5', 'W6'])
+const HEART_BLOCKS = new Set(['W1', 'W3', 'W5', 'W6'])
 const PARAPET_HEIGHT = 0.9 // matches Campus3D's CANOPY constant
 const CAP_DEPTH = 1.6
 const CAP_THICKNESS = 0.28
