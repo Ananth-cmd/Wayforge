@@ -51,9 +51,10 @@ import type { MassBlock } from './massing'
 import { facadeOf, neighbourLook, wallPieces } from './facades'
 import { campusTextures, bridgeTexture, describedTexture, COURT_BAND, DESCRIBED_FLOORS } from './campusTextures'
 import type { Tile } from './campusTextures'
-import { streetTreesOf, treesOf } from './surroundings'
+import { groundPieces, plantingOf, withGrounds } from './surroundings'
+import type { Plant } from './surroundings'
 import { addW1BuildingDetails, w1Core } from './landmarks/buildingDetails'
-import { addBridgeDetails } from './landmarks/bridgeDetails'
+import { addBridgeDetails, addWalkways } from './landmarks/bridgeDetails'
 import { addHeartBuildingDetails } from './landmarks/heartDetails'
 import { addEastBuildingDetails } from './landmarks/eastDetails'
 import { addCourtBuildingDetails } from './landmarks/courtDetails'
@@ -61,7 +62,7 @@ import { addVegetationDetails } from './landmarks/vegetationDetails'
 import { addMrtDetails } from './landmarks/mrtDetails'
 import { addRoadDetails } from './landmarks/roadDetails'
 import { addHeartRoofDetails } from './landmarks/roofDetails'
-import { createGroundContactMap } from './landmarks/contactShadows'
+import { createGround } from './landmarks/contactShadows'
 import { createReservoirMaterial } from './landmarks/waterDetails'
 import { fitCampusShadow } from './landmarks/renderPolish'
 
@@ -80,8 +81,6 @@ type Props = {
   onFail: () => void  // no WebGL: the map keeps its own drawing
 }
 
-const AREA: Record<string, string> = { water: '#8fc1dc', grass: '#cfe3bb', park: '#c2dcab', trees: '#b4d39f', plaza: '#ece5d5' }
-const ROAD: Record<string, string> = { road: '#a9b1b5', path: '#eee5cf', cycle: '#d9c7aa'}
 const CANOPY = 0.9    // roof edge height above the top floor on the Campus Heart blocks, metres
 const NB_FLOOR = 3.6  // storey height of the neighbouring buildings, metres
 const PARAPET = 0.5   // roof edge height above the top floor on the other blocks, metres
@@ -373,63 +372,35 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     addHeartRoofDetails(scene, listed, building.blockColours, own)
 
     // ---- ground, areas, roads ----
+    // The surroundings are added in steps. Between two steps the browser can draw and handle input, so the map stays
+    // usable while the scene is being prepared.
+    const steps: (() => void)[] = []
     let groundMesh: THREE.Mesh | null = null
     if (site) {
-      const ground = new Bucket(), colours: number[] = [], water = new Bucket()
-      const paint = (b: Bucket, colour: string, from: number) => { const c = new THREE.Color(colour); for (let i = from; i < b.pos.length / 3; i++) colours.push(c.r, c.g, c.b) }
-      const [x0, z0, x1, z1] = site.bounds
-      let n = 0
-      // The ground is stacked layers (base, areas, paths, roads) a few cm apart. They are collected first and written
-      // top layer first, so the depth test discards the hidden layers underneath before they are shaded; drawn bottom
-      // up, every pixel of the view was shaded 3-5 times. Same picture either way.
-      const layers: { poly: Vec2[]; y: number; colour: string }[] = []
-      const add = (poly: Vec2[], y: number, colour: string) => { layers.push({ poly, y, colour }) }
-      add([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], -0.3, '#e2e6db')
-      site.areas.forEach((a, i) => { if (a.kind === 'water') water.flat(a.polygon, [], -0.22, 1, 1); else add(a.polygon, -0.26 + i * 0.002, AREA[a.kind] ?? AREA.grass) })
-      for (const r of site.roads) {
-        const y = r.kind === 'road' ? -0.12 : -0.15, hw = r.width / 2, colour = ROAD[r.kind] ?? ROAD.path
-        for (let i = 1; i < r.points.length; i++) {
-          const a = r.points[i - 1], c = r.points[i], dx = c[0] - a[0], dz = c[1] - a[1], len = Math.hypot(dx, dz)
-          if (len < 0.05) continue
-          const nx = (-dz / len) * hw, nz = (dx / len) * hw
-          add([[a[0] + nx, a[1] + nz], [c[0] + nx, c[1] + nz], [c[0] - nx, c[1] - nz], [a[0] - nx, a[1] - nz]], y, colour)
-          add(Array.from({ length: 8 }, (_, j) => [c[0] + Math.cos((j * Math.PI) / 4) * hw, c[1] + Math.sin((j * Math.PI) / 4) * hw] as Vec2), y, colour)
-        }
-      }
-      // stable sort: pieces at the same height keep their original order
-      for (const L of layers.map((L, i) => ({ L, i })).sort((p, q) => q.L.y - p.L.y || p.i - q.i).map(x => x.L)) {
-        ground.flat(L.poly, [], L.y, 1, 1); paint(ground, L.colour, n); n = ground.pos.length / 3
-      }
-      const g = own(ground.geometry()); g.setAttribute('color', new THREE.Float32BufferAttribute(colours, 3))
-      // Generate soft contact shading around building foundations.
-      const contactMap = createGroundContactMap(site, mass)
-
-      if (contactMap) own(contactMap)
-
-      const gm = new THREE.Mesh(
-          g,
-          own(new THREE.MeshStandardMaterial({
-              vertexColors: true,
-              roughness: 0.95,
-              side: THREE.DoubleSide,
-              map: contactMap
-          }))
-      )
-      gm.receiveShadow = true; scene.add(gm); groundMesh = gm
-      const waterMat = createReservoirMaterial(own)
-      reflective.push(waterMat)
-      const wm = new THREE.Mesh(own(water.geometry()), waterMat); wm.receiveShadow = true; scene.add(wm)
+      const footprints = [...mass.filter(m => !/^BR/i.test(m.name)).flatMap(m => m.levels.find(l => l.elev <= 0.5 && l.elev + l.h > 0)?.rings ?? []), ...site.buildings.map(b => b.polygon)]
+      const [x0, z0, x1, z1] = site.bounds, grounds = withGrounds(site, mass)
       box.expandByPoint(new THREE.Vector3(x0, 0, -z0)).expandByPoint(new THREE.Vector3(x1, 0, -z1))
-
-      // trees: trunk and crown
-      // Render varied tree models using existing tree positions.
-      addVegetationDetails(scene, [...treesOf(building), ...streetTreesOf(building)], own)
-
-      // Add physical MRT station landmark details.
-      addMrtDetails(scene, building, own)
-
-      // Add road and pavement edge details.
-      addRoadDetails(scene, site, own)
+      let plants: Plant[] = []
+      steps.push(
+        () => {
+          groundMesh = createGround(groundPieces(grounds, footprints), grounds, footprints, own, touch)
+          scene.add(groundMesh)
+        },
+        () => {
+          const water = new Bucket(), waterMat = createReservoirMaterial(own, touch)
+          for (const a of site.areas) if (a.kind === 'water') water.flat(a.polygon, [], -0.22, 1, 1)
+          reflective.push(waterMat)
+          const wm = new THREE.Mesh(own(water.geometry()), waterMat); wm.receiveShadow = true; scene.add(wm)
+        },
+        // raised walkways, trees, palms and shrubs
+        () => { plants = addWalkways(scene, site, footprints, own) },
+        () => { plants = [...plantingOf(grounds, footprints, touch ? 1.35 : 1), ...plants] },
+        () => addVegetationDetails(scene, plants, own, touch),
+        // physical MRT station landmark details
+        () => addMrtDetails(scene, building, own),
+        // kerbs, road markings and street furniture
+        () => addRoadDetails(scene, site, footprints, own),
+      )
     }
 
     // ---- light: sky, sun with shadows over the whole campus ----
@@ -445,7 +416,7 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     )
     sun.target.position.copy(centre)
     sun.castShadow = true
-    // fitCampusShadow below fits the map tightly to the campus, so 2048 holds up on a phone screen
+    // fitCampusShadow fits the map tightly to the campus, so 2048 holds up on a phone screen
     sun.shadow.mapSize.setScalar(touch ? 2048 : 4096)
     sun.shadow.radius = 4.0
     sun.shadow.intensity = 0.75
@@ -455,8 +426,8 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     sun.shadow.camera.updateProjectionMatrix()
     scene.add(sun, sun.target)
 
-    // Fit the static shadow camera around the campus.
-    fitCampusShadow(sun, scene)
+    // Fit the static shadow camera around the campus once everything has been added.
+    steps.push(() => { fitCampusShadow(sun, scene) })
 
     // ---- campus reflections: one capture from the middle of the campus, used by glass and water ----
     const cubeRT = own(new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType }))
@@ -534,7 +505,7 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
       p3.addScaledVector(b3, 5000)
       camera.matrix.copy(basis.makeBasis(r3, u3, b3).setPosition(p3))
       camera.left = -v.vw / 2; camera.right = v.vw / 2; camera.top = v.vh / 2; camera.bottom = -v.vh / 2
-      camera.near = 1; camera.far = 12000
+      camera.near = Math.max(1, 5000 - extent * 2.5); camera.far = 5000 + extent * 2.5 // a tight range keeps the thin ground layers apart
       camera.updateProjectionMatrix(); camera.updateMatrixWorld(true)
       const startTime = performance.now()
 
@@ -571,6 +542,11 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
       while (!disposed && !programs().every(p => p.isReady())) await new Promise(r => setTimeout(r, 16))
     }
     const prepare = async () => {
+      for (const step of steps) {
+        await new Promise(r => setTimeout(r))
+        if (disposed) return
+        step()
+      }
       await compile(cubeRT)
       if (disposed) return
       captureReflections()

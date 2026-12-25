@@ -72,7 +72,7 @@ export type NavigatorSite = {
     source: string;
     bounds: [number, number, number, number];
     areas: { kind: string; name: string; polygon: Vec2[] }[];           // kind: water, park, grass, trees or plaza
-    roads: { kind: string; name: string; width: number; points: Vec2[] }[];   // kind: road, path or cycle; width in metres
+    roads: { kind: string; name: string; width: number; bridge?: boolean; points: Vec2[] }[];   // kind: road, path or cycle; width in metres; bridge: carried over the ground
     buildings: { name: string; kind: string; levels: number; polygon: Vec2[] }[];
     landmarks: { name: string; kind: string; pos: Vec2 }[];             // kind: mrt, bus, food, shop or park
     bridges: { room: string; colour: string }[];                         // room: place id of a link bridge ("L5:BR1_r"); colour: "#rrggbb"
@@ -188,7 +188,7 @@ function parseSite(v: unknown): NavigatorSite | undefined {
         source: text(v.source),
         bounds: b,
         areas: list(v.areas).map(a => ({ kind: text(a.kind), name: text(a.name), polygon: points(a.polygon) })).filter(a => a.polygon.length >= 3),
-        roads: list(v.roads).map(r => ({ kind: text(r.kind), name: text(r.name), width: number(r.width, 3), points: points(r.points) })).filter(r => r.points.length >= 2),
+        roads: list(v.roads).map(r => ({ kind: text(r.kind), name: text(r.name), width: number(r.width, 3), ...(r.bridge === true ? { bridge: true } : {}), points: points(r.points) })).filter(r => r.points.length >= 2),
         buildings: list(v.buildings).map(x => ({ name: text(x.name), kind: text(x.kind), levels: number(x.levels, 3), polygon: points(x.polygon) })).filter(x => x.polygon.length >= 3),
         landmarks: list(v.landmarks).filter(m => isVec2(m.pos) && text(m.name)).map(m => ({ name: text(m.name), kind: text(m.kind), pos: m.pos as Vec2 })),
         bridges: list(v.bridges).filter(x => text(x.room) && /^#[0-9a-fA-F]{6}$/.test(text(x.colour)))

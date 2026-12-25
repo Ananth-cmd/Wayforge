@@ -68,7 +68,8 @@ function tile(w: number, h: number, draw: (p: Pen) => void, base: string, baseSu
   const cw = Math.round(w * PX_PER_M), ch = Math.round(h * PX_PER_M)
   const make = () => { const c = document.createElement('canvas'); c.width = cw; c.height = ch; return c }
   const colour = make(), surface = make()
-  const g = colour.getContext('2d')!, s = surface.getContext('2d')!
+  // applyFacadeGrain reads the pixels back, which is much faster from a canvas kept in main memory
+  const g = colour.getContext('2d', { willReadFrequently: true })!, s = surface.getContext('2d', { willReadFrequently: true })!
   const surf = ([r, m]: [number, number]) => `rgb(0, ${Math.round(r * 255)}, ${Math.round(m * 255)})`
   g.fillStyle = base; g.fillRect(0, 0, cw, ch)
   s.fillStyle = surf(baseSurface); s.fillRect(0, 0, cw, ch)

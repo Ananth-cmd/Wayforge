@@ -73,7 +73,7 @@ export type Site = {
   source: string
   bounds: [number, number, number, number] // x0, z0, x1, z1
   areas: { kind: string; name: string; polygon: Vec2[] }[] // kind: water, park, grass, trees or plaza
-  roads: { kind: string; name: string; width: number; points: Vec2[] }[] // kind: road, path or cycle; width in metres
+  roads: { kind: string; name: string; width: number; bridge?: boolean; points: Vec2[] }[] // kind: road, path or cycle; width in metres; bridge: carried over the ground
   buildings: { name: string; kind: string; levels: number; polygon: Vec2[] }[] // neighbouring buildings; levels is the storey count
   landmarks: { name: string; kind: string; pos: Vec2 }[] // kind: mrt, bus, food, shop or park
   bridges: { room: string; colour: string }[] // room: place id of a link bridge; colour: "#rrggbb"
