@@ -119,8 +119,17 @@ h3 { font-size: 20px; font-weight: 700; }
 .mapview { position: absolute; inset: 0; overflow: hidden; overflow: clip; } /* clip: the rendered campus reaches past the edges (.campus3d below), and a hidden overflow can still be scrolled to it, shifting the whole map */
 .mapview svg { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
 .mapview > svg[role="img"] { transform-origin: 50% 50%; will-change: transform; } /* the map glides as one layer while you zoom or pan */
-/* While it glides, the drawing shows past its edges, so a pan or a zoom out shows ground instead of a blank strip until
-   the map is redrawn. Where the browser supports it, only 400 px past the edges is drawn: drawing all of it repainted
+/* The whole site as one small picture behind the map (MapView placeBack): it fills whatever a pan or a zoom out brings
+   on screen until the map is redrawn. The flat ground, or the rendered campus once that is what the view shows. The
+   map has a background of its own over the flat version, so the picture never shows through a map at rest. */
+.map-back { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; pointer-events: none; }
+.map-back > * { position: absolute; inset: 0; width: 100%; height: 100%; }
+/* The flat version stays in place under the rendered one: showing it only when needed would paint it in the same frame as
+   the floor plan. */
+.map-back:not(.scene) > canvas, .map-back > canvas[hidden] { visibility: hidden; }
+.mapview.has-site > svg[role="img"]:not(.over-scene) { background: inherit; }
+.mapview > svg[role="img"].away { opacity: 0; }
+/* While it glides, the drawing also shows past its edges, so a small move stays sharp until the map is redrawn. Where the browser supports it, only 400 px past the edges is drawn: drawing all of it repainted
    the whole campus at the start of every gesture (frames of 200-500 ms). */
 .mapview > svg[role="img"].gliding { overflow: visible; }
 @supports (overflow-clip-margin: 1px) {
@@ -456,8 +465,8 @@ html, body { overflow-x: hidden; }
 .mass .m-wall, .mass .m-slab, .mass .m-slab-side, .mass .m-zone, .mass .m-room { display: none; }
 /* ---- rendered campus (Campus3D.tsx): a canvas under the map's SVG, which stays on top for labels and input ---- */
 .campus3d { position: absolute; inset: 0; pointer-events: none; will-change: transform; } /* glides on its own layer during a gesture */
-/* drawn 120 px past each edge of the map (C3D_PAD in MapView.tsx), so a pan or a zoom out glides the scene in at the
-   edges instead of the background until the campus is redrawn */
+/* drawn 120 px past each edge of the map (C3D_PAD in MapView.tsx), so a small pan or zoom out stays sharp at the edges
+   until the campus is redrawn; .map-back fills in beyond that */
 .mapview > .campus3d { inset: -120px; }
 .campus3d canvas { display: block; width: 100%; height: 100%; }
 .mapview > svg { position: relative; }
@@ -699,6 +708,7 @@ html, body { overflow-x: hidden; }
 .sx-map { position: absolute; inset: 0; }
 .sx-map .mapview { background: var(--sx-bg) repeating-linear-gradient(135deg, transparent 0 22px, rgba(0, 0, 0, 0.035) 22px 23px); }
 .sx-map .mapview.has-site { background: #eceee9; }
+.sx-map .mapview.has-site.on-scene { background: #718a45; } /* grass past the borders of the site, seen once the campus is turned */
 .sx .m-route { stroke: var(--sx-ink); }
 .sx .m-route-casing { stroke: #fff; opacity: 1; }
 .sx .m-done { stroke: #b9b9b9; }

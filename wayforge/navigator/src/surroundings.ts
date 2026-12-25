@@ -336,13 +336,16 @@ export function groundPieces(site: Site, footprints: Vec2[][]): GroundPiece[] {
       t += len
     }
   }
-  add([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], -0.3, 'grass')
+  add([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], -0.34, 'grass')
+  // Courts and gardens lie between -0.33 and -0.27, up to 3 mm apart: in the small picture of the whole site, layers
+  // closer than that are not told apart.
+  const pieces = site.areas.filter(a => PIECE[a.kind])
+  pieces.forEach((a, i) => add(a.polygon, -0.33 + i * Math.min(0.003, 0.06 / pieces.length), PIECE[a.kind]))
   site.areas.forEach((a, i) => {
-    if (PIECE[a.kind]) add(a.polygon, -0.29 + i * 0.0008, PIECE[a.kind])
     if (a.kind === 'plaza') add(a.polygon, -0.25 + i * step, 'granite')
     if (a.kind === 'water') a.polygon.forEach((p, k) => { strip([p, a.polygon[(k + 1) % a.polygon.length]], -SHORE, SHORE, -0.265, 'stone'); round(p, SHORE, -0.266, 'stone') })
   })
-  for (const c of courtsOf(footprints)) add(c, -0.295, 'paving')
+  for (const c of courtsOf(footprints)) add(c, -0.335, 'paving')
   for (const f of footprints) f.forEach((p, i) => { strip([p, f[(i + 1) % f.length]], -APRON, APRON, -0.26, 'paving'); round(p, APRON, -0.261, 'paving') })
   const ordered = [...site.roads].sort((a, b) => Number(a.name in STREETS) - Number(b.name in STREETS))
   ordered.forEach((r, i) => {

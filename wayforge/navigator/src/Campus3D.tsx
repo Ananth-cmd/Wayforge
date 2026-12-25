@@ -9,7 +9,8 @@
  * is smooth and reflects; roofs carry photovoltaic panels. Reflections come
  * from two environment maps: the sky, and a capture of the campus taken once
  * from its centre, which glass and water use so they show the buildings
- * around them.
+ * around them. A small picture of the whole site is painted for MapView.tsx,
+ * which shows it behind this canvas while the map is moved.
  *
  * The camera is orthographic and follows the map exactly: MapView.tsx passes
  * its own camera (right, up and forward vectors, the point at the middle of
@@ -45,6 +46,7 @@
  */
 
 import { useEffect, useRef } from 'react'
+import type { RefObject } from 'react'
 import * as THREE from 'three'
 import type { Building, FacadeSpec, Vec2 } from './types'
 import type { MassBlock } from './massing'
@@ -77,6 +79,8 @@ type Props = {
   width: number
   height: number
   visible: boolean
+  backdrop: RefObject<HTMLCanvasElement | null> // receives a small picture of the whole site; hidden while it is out of date
+  area: { x0: number; x1: number; y0: number; y1: number } // what that picture covers, in the units of view.at
   onReady: () => void // first frame drawn
   onFail: () => void  // no WebGL: the map keeps its own drawing
 }
@@ -84,6 +88,7 @@ type Props = {
 const CANOPY = 0.9    // roof edge height above the top floor on the Campus Heart blocks, metres
 const NB_FLOOR = 3.6  // storey height of the neighbouring buildings, metres
 const PARAPET = 0.5   // roof edge height above the top floor on the other blocks, metres
+const BACKDROP = 2048 // longest side of the picture of the whole site, pixels
 const SETTLE = 700    // ms without a camera change before the campus is redrawn at full resolution
 
 const inPoly = (x: number, z: number, poly: Vec2[]) => {
@@ -197,11 +202,11 @@ function bakeGround(renderer: THREE.WebGLRenderer, scene: THREE.Scene, ground: T
   ground.geometry = own(flat.geometry())
 }
 
-export default function Campus3D({ building, mass, floor, view, width, height, visible, onReady, onFail }: Props) {
+export default function Campus3D({ building, mass, floor, view, width, height, visible, backdrop, area, onReady, onFail }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const st = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.OrthographicCamera; outline: THREE.Group; draw: () => void } | null>(null)
-  const latest = useRef({ floor, view, width, height, visible })
-  latest.current = { floor, view, width, height, visible } // eslint-disable-line react-hooks/refs -- latest-value ref read by draw()
+  const latest = useRef({ floor, view, width, height, visible, area })
+  latest.current = { floor, view, width, height, visible, area } // eslint-disable-line react-hooks/refs -- latest-value ref read by draw()
   const cb = useRef({ onReady, onFail })
   cb.current = { onReady, onFail } // eslint-disable-line react-hooks/refs -- latest callbacks
 
@@ -471,10 +476,43 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     ).has('renderStats')
 
     let lastStats = -Infinity
-    let lastKey = '', lastMove = -Infinity, settle = 0
+    const t = (x: V3, out: THREE.Vector3) => out.set(x[0], x[1], -x[2])
+    // Half the depth range, metres. The ground layers are millimetres apart: a camera no further back than the scene needs,
+    // and a tight range, keep them in the right order.
+    const reach = extent * 2.5
+    // Point the camera at `at` and show vw x vh metres around it, in the rotation of the map's view.
+    const aim = (v: CampusView, at: Vec2, vw: number, vh: number) => {
+      t(v.right, r3); t(v.up, u3); t(v.fwd, b3).negate()
+      // camera position: the world point at the centre of the view, moved back along the view direction
+      p3.set(v.centre[0] + v.right[0] * at[0] - v.up[0] * at[1], v.centre[1] + v.right[1] * at[0] - v.up[1] * at[1], -(v.centre[2] + v.right[2] * at[0] - v.up[2] * at[1]))
+      p3.addScaledVector(b3, reach + 1)
+      camera.matrix.copy(basis.makeBasis(r3, u3, b3).setPosition(p3))
+      camera.left = -vw / 2; camera.right = vw / 2; camera.top = vh / 2; camera.bottom = -vh / 2
+      camera.near = 1; camera.far = 2 * reach + 1
+      camera.updateProjectionMatrix(); camera.updateMatrixWorld(true)
+    }
+    // Render the whole site into a corner of the canvas and copy it to the backdrop. The caller renders the view itself
+    // afterwards, in the same frame, so this picture is never on screen here.
+    const paintBackdrop = (out: HTMLCanvasElement) => {
+      const { view: v, width: w, height: h, area: a } = latest.current
+      const aw = a.x1 - a.x0, ah = a.y1 - a.y0, dpr = renderer.getPixelRatio(), full = renderer.domElement
+      const scale = Math.min(full.width / aw, full.height / ah, BACKDROP / Math.max(aw, ah)), pw = Math.floor(aw * scale), ph = Math.floor(ah * scale)
+      aim(v, [(a.x0 + a.x1) / 2, (a.y0 + a.y1) / 2], aw, ah)
+      outline.visible = false
+      renderer.setViewport(0, 0, pw / dpr, ph / dpr)
+      renderer.render(scene, camera)
+      renderer.setViewport(0, 0, w, h)
+      outline.visible = true
+      out.width = pw; out.height = ph
+      out.getContext('2d')?.drawImage(full, 0, full.height - ph, pw, ph, 0, 0, pw, ph)
+    }
+    let lastKey = '', lastMove = -Infinity, settle = 0, painted = ''
     const draw = () => {
-      const { floor: fl, view: v, width: w, height: h, visible: vis } = latest.current
-      if (!ready || !vis || w < 2 || h < 2) return
+      const { floor: fl, view: v, width: w, height: h, visible: vis, area: a } = latest.current
+      if (!ready) return
+      const back = backdrop.current, backKey = `${v.right}|${v.up}|${v.centre}|${a.x0}|${a.x1}|${a.y0}|${a.y1}`
+      if (back) back.hidden = painted !== backKey
+      if (!vis || w < 2 || h < 2) return
       // MapView re-renders for things that do not move the campus (labels settling, panels): skip identical frames
       const key = `${fl}|${w}|${h}|${v.vw}|${v.vh}|${v.at}|${v.right}|${v.up}|${v.centre}`
       if (key === lastKey) return
@@ -485,7 +523,7 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
       const dpr = moving ? moveDpr : fullDpr
       if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr) // resizes the drawing buffer
       clearTimeout(settle)
-      if (dpr !== fullDpr) settle = window.setTimeout(() => { lastKey = ''; lastMove = -Infinity; schedule() }, SETTLE)
+      if (dpr !== fullDpr || (moving && back?.hidden)) settle = window.setTimeout(() => { lastKey = ''; lastMove = -Infinity; schedule() }, SETTLE)
       if (fl !== shownFloor) {
         shownFloor = fl
         for (const c of outline.children) (c as THREE.LineSegments).geometry.dispose()
@@ -498,15 +536,8 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
         if (pts.length) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3)); outline.add(new THREE.LineSegments(g, outlineMat)) }
       }
       if (w !== sizeW || h !== sizeH) { sizeW = w; sizeH = h; renderer.setSize(w, h, false) }
-      const t = (x: V3, out: THREE.Vector3) => out.set(x[0], x[1], -x[2])
-      t(v.right, r3); t(v.up, u3); t(v.fwd, b3).negate()
-      // camera position: the world point at the centre of the view, moved 5000 m back along the view direction
-      p3.set(v.centre[0] + v.right[0] * v.at[0] - v.up[0] * v.at[1], v.centre[1] + v.right[1] * v.at[0] - v.up[1] * v.at[1], -(v.centre[2] + v.right[2] * v.at[0] - v.up[2] * v.at[1]))
-      p3.addScaledVector(b3, 5000)
-      camera.matrix.copy(basis.makeBasis(r3, u3, b3).setPosition(p3))
-      camera.left = -v.vw / 2; camera.right = v.vw / 2; camera.top = v.vh / 2; camera.bottom = -v.vh / 2
-      camera.near = Math.max(1, 5000 - extent * 2.5); camera.far = 5000 + extent * 2.5 // a tight range keeps the thin ground layers apart
-      camera.updateProjectionMatrix(); camera.updateMatrixWorld(true)
+      if (back?.hidden && !moving) { paintBackdrop(back); painted = backKey; back.hidden = false }
+      aim(v, v.at, v.vw, v.vh)
       const startTime = performance.now()
 
       renderer.render(scene, camera)
@@ -560,8 +591,10 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
     const redraw = () => { if (!document.hidden) { sizeW = 0; lastKey = ''; schedule() } } // redraw when the page becomes visible again
     document.addEventListener('visibilitychange', redraw)
 
+    const picture = backdrop.current
     return () => {
       disposed = true
+      if (picture) picture.hidden = true
       document.removeEventListener('visibilitychange', redraw)
       cancelAnimationFrame(raf)
       clearTimeout(settle)
@@ -570,7 +603,7 @@ export default function Campus3D({ building, mass, floor, view, width, height, v
       for (const x of owned) x.dispose()
       pmrem.dispose(); renderer.dispose(); renderer.forceContextLoss(); renderer.domElement.remove()
     }
-  }, [building, mass])
+  }, [building, mass, backdrop])
 
   // redraw after every render: the camera, size, floor or visibility may have changed
   useEffect(() => { st.current?.draw() })

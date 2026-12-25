@@ -37,7 +37,8 @@
  *     and bridge colours; outside walls, windows and doors on the floor plan;
  *     per-block exterior finishes in the 3D campus view; rendered 3D campus
  *     behind the map; furniture paths written only for pieces on screen, map
- *     box position kept between wheel / pinch events
+ *     box position kept between wheel / pinch events; picture of the whole
+ *     site behind the map while it is moved
  *
  * AI declaration: Claude was used as a support tool for writing and debugging code and for the comments.
  *
@@ -66,6 +67,7 @@ const ROOM_LABELS_FROM = 4.5 // px per metre at which room names start to show
 const MASS_ZOOM = 0.5 // zoomed out at least this far (1 = whole floor): the campus shows as 3D buildings
 const FURN_FROM = 8 // px per metre at which furniture shows
 const C3D_PAD = 120 // px the rendered campus reaches past each edge of the map, at the map's scale (index.css .campus3d)
+const BACK_SIZE = 1600 // px, longer side of the picture of the whole site behind the map (index.css .map-back)
 const TWIST_START = 0.2 // radians (~11°) two fingers must turn before a pinch also rotates the map
 const ICONS_FROM = 4.2 // px per metre at which toilet / lift / stairs / food icons show
 // Empty defaults for the optional route props, shared between renders so the route and wall memos keep the same
@@ -455,6 +457,9 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     const id = window.setTimeout(() => startTransition(() => setPlanWarm(true)), 500)
     return () => clearTimeout(id)
   }, [massMode, campus3d, turning, planWarm, cam])
+  // the flat picture of the whole site behind the map (placeBack): added once the map itself is on screen
+  const [backOn, setBackOn] = useState(false)
+  useEffect(() => { const id = window.setTimeout(() => startTransition(() => setBackOn(true)), 250); return () => clearTimeout(id) }, [])
   const walls = useMemo(() => {
     const out: { depth: number; x?: [string, string]; polys: { pts: V3[]; shade: number; cls?: string }[] }[] = []
     if (hidePlan) return out
@@ -868,13 +873,29 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
 
   // ---- gestures ----
   const svgRef = useRef<SVGSVGElement>(null)
+  const backRef = useRef<HTMLDivElement>(null), backScene = useRef<HTMLCanvasElement>(null)
+  const backW = contentBox.x1 - contentBox.x0, backH = contentBox.y1 - contentBox.y0, backK = Math.max(backW, backH) / BACK_SIZE // backK: metres per px
+  const sceneShown = massMode && campus3d === 'ready'
   const sinp = Math.sin(pitch)
-  const live = useRef({ sinp, right, fwdH, zoomFit, clampView, baseVh, h: size.h, view, k, projAt, centre })
+  const live = useRef({ sinp, right, fwdH, zoomFit, clampView, baseVh, w: size.w, h: size.h, view, k, projAt, centre, contentBox, backK, sceneShown, massAt })
   // Updated once the drawing is on screen, not while rendering: React can render a new level a moment before it shows
   // it, and a flight frame in between scaled the old picture by the new level's numbers (one frame far too big).
   useLayoutEffect(() => {
-    live.current = { sinp, right, fwdH, zoomFit, clampView, baseVh, h: size.h, view, k, projAt, centre }
+    live.current = { sinp, right, fwdH, zoomFit, clampView, baseVh, w: size.w, h: size.h, view, k, projAt, centre, contentBox, backK, sceneShown, massAt }
   })
+  // The map and the rendered campus are drawn only a little past the edges of the view. Behind them lies one small
+  // picture of the whole site, which fills whatever a gesture brings on screen before the next redraw. The camera has no
+  // perspective, so that picture fits every position and zoom and only has to be moved to liveCam. It has two versions:
+  // the flat ground, and the rendered campus (painted by Campus3D, `hidden` while it does not match the rotation).
+  const placeBack = () => {
+    const back = backRef.current, svg = svgRef.current
+    if (!back) return
+    const L = live.current, c = liveCam.current, kl = (L.baseVh * c.zoom) / L.h, v = L.projAt(c.t, L.centre)
+    back.style.transform = `translate(${(L.contentBox.x0 - v[0]) / kl + L.w / 2}px, ${(L.contentBox.y0 - v[1]) / kl + L.h / 2}px) scale(${L.backK / kl})`
+    const scene = !!backScene.current && !backScene.current.hidden && (L.sceneShown || c.zoom >= L.massAt)
+    back.classList.toggle('scene', scene)
+    svg?.classList.toggle('away', scene && !L.sceneShown) // zoomed out from a floor plan to the campus: the plan makes way for the picture
+  }
   // move the picture last drawn (at cam) onto liveCam
   const applyGlide = () => {
     const L = live.current, c = liveCam.current, kl = (L.baseVh * c.zoom) / L.h, v = L.projAt(c.t, L.centre)
@@ -882,6 +903,7 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     const svg = svgRef.current, c3 = ref.current?.querySelector<HTMLElement>('.campus3d')
     if (svg) { svg.style.transform = tf; svg.classList.add('gliding') } // drawn past its edges while moved (index.css)
     if (c3) c3.style.transform = tf
+    placeBack()
   }
   // ---- camera flights: building, level and room changes, the zoom buttons and reset ease there (zooming out and back
   // in on the way when they travel far) instead of jumping. Like a gesture, a flight only moves the picture already
@@ -946,7 +968,8 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
     liveCam.current = cam
     const svg = svgRef.current
     if (svg) { svg.style.transform = ''; svg.classList.remove('gliding') }
-  }, [cam, baseVh, centre, size.w, size.h])
+    placeBack()
+  }, [cam, baseVh, centre, size.w, size.h, contentBox, sceneShown]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (glide.current.dirty) return
     const id = requestAnimationFrame(() => { const c3 = ref.current?.querySelector<HTMLElement>('.campus3d'); if (c3 && !glide.current.dirty) c3.style.transform = '' })
@@ -1094,12 +1117,17 @@ function MapView({ building, floor, topDown = false, onTopDown, lines = NO_LINES
   }
 
   return (
-    <div className={`mapview${topDown ? ' flat' : ''}${site ? ' has-site' : ''}`} ref={ref}>
+    <div className={`mapview${topDown ? ' flat' : ''}${site ? ' has-site' : ''}${sceneShown ? ' on-scene' : ''}`} ref={ref}>
+      {site && <div className="map-back" ref={backRef} style={{ width: backW / backK, height: backH / backK }} aria-hidden>
+        {backOn && ground && <svg viewBox={`${contentBox.x0} ${contentBox.y0} ${backW} ${backH}`}>{ground}{slab.map((s, i) => <polygon key={i} className="m-slab" points={s.top.map(pt).join(' ')} />)}</svg>}
+        <canvas ref={backScene} hidden />
+      </div>}
       {mass && campus3d !== 'failed' && <Suspense fallback={null}>
         <Campus3D building={building} mass={mass} floor={floor} visible={massMode} width={size.w + 2 * C3D_PAD} height={size.h + 2 * C3D_PAD}
-          view={{ centre, right, up, fwd, at: view, vw: vw + 2 * C3D_PAD * k, vh: vh + 2 * C3D_PAD * k }} onReady={() => setCampus3d('ready')} onFail={() => setCampus3d('failed')} />
+          view={{ centre, right, up, fwd, at: view, vw: vw + 2 * C3D_PAD * k, vh: vh + 2 * C3D_PAD * k }} backdrop={backScene} area={contentBox}
+          onReady={() => setCampus3d('ready')} onFail={() => setCampus3d('failed')} />
       </Suspense>}
-      <svg ref={svgRef} className={[onPick ? 'pickable' : '', rooms ? 'has-rooms' : '', pxPerM < 2 ? 'far' : '', massMode ? 'mass' : ''].filter(Boolean).join(' ') || undefined} viewBox={`${view[0] - vw / 2} ${view[1] - vh / 2} ${vw} ${vh}`} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+      <svg ref={svgRef} className={[onPick ? 'pickable' : '', rooms ? 'has-rooms' : '', pxPerM < 2 ? 'far' : '', massMode ? 'mass' : '', sceneShown ? 'over-scene' : ''].filter(Boolean).join(' ') || undefined} viewBox={`${view[0] - vw / 2} ${view[1] - vh / 2} ${vw} ${vh}`} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
         onContextMenu={e => e.preventDefault()} onDoubleClick={e => { const [px, py] = fromCentre(e.clientX, e.clientY); zoomBy(0.6, px, py) }} role="img" aria-label={`${lvl.name} map`}>
         <defs>
           <FacadePatterns />
